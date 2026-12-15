@@ -1,0 +1,3 @@
+# Build-only dependencies (not needed to play from source).
+pyinstaller>=6.16
+pillow>=10.0

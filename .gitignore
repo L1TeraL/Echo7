@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# macOS
+.DS_Store
+
+# PyInstaller / local build artifacts
+build/
+dist/
+*.spec
+
+# Local player progress and backups
+save.json
+save.json.*.bak
+
+# IDE
+.idea/
+.vscode/

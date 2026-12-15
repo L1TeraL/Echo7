@@ -1,0 +1,313 @@
+"""Particles, shockwaves, floating text, starfield and screen shake."""
+from __future__ import annotations
+
+import math
+import random
+
+import pygame
+
+from . import art
+from . import settings as S
+
+
+class Particle:
+    __slots__ = ("x", "y", "vx", "vy", "life", "max_life", "size", "color", "drag", "gravity", "fade")
+
+    def __init__(self, x, y, vx, vy, life, color, size=1, drag=0.0, gravity=0.0, fade=True):
+        self.x, self.y = x, y
+        self.vx, self.vy = vx, vy
+        self.life = self.max_life = life
+        self.size = size
+        self.color = color
+        self.drag = drag
+        self.gravity = gravity
+        self.fade = fade
+
+    def update(self, dt: float) -> bool:
+        self.life -= dt
+        if self.life <= 0:
+            return False
+        self.x += self.vx * dt
+        self.y += self.vy * dt
+        if self.drag:
+            damp = max(0.0, 1.0 - self.drag * dt)
+            self.vx *= damp
+            self.vy *= damp
+        self.vy += self.gravity * dt
+        return True
+
+    def draw(self, surf: pygame.Surface) -> None:
+        t = max(0.0, self.life / self.max_life)
+        if self.fade and t < 0.35:
+            # shrink instead of alpha-blending for a crunchy pixel look
+            size = max(1, int(self.size * (t / 0.35)))
+        else:
+            size = self.size
+        if size <= 1:
+            surf.set_at((int(self.x), int(self.y)), self.color)
+        elif size == 2:
+            surf.fill(self.color, (int(self.x), int(self.y), 2, 2))
+        else:
+            pygame.draw.circle(surf, self.color, (int(self.x), int(self.y)), size // 2)
+
+
+class Ring:
+    __slots__ = ("x", "y", "r", "r1", "life", "max_life", "color", "width")
+
+    def __init__(self, x, y, r1, life, color, width=2, r=2):
+        self.x, self.y, self.r, self.r1 = x, y, r, r1
+        self.life = self.max_life = life
+        self.color = color
+        self.width = width
+
+    def update(self, dt: float) -> bool:
+        self.life -= dt
+        if self.life <= 0:
+            return False
+        t = 1.0 - self.life / self.max_life
+        self.r = 2 + (self.r1 - 2) * (t ** 0.55)
+        return True
+
+    def draw(self, surf: pygame.Surface) -> None:
+        t = max(0.0, self.life / self.max_life)
+        w = max(1, int(self.width * t))
+        pygame.draw.circle(surf, self.color, (int(self.x), int(self.y)), int(self.r), w)
+
+
+class Floater:
+    __slots__ = ("x", "y", "text", "color", "life", "max_life", "scale", "vy")
+
+    def __init__(self, x, y, text, color, life=0.9, scale=1, vy=-18.0):
+        self.x, self.y = x, y
+        self.text = text
+        self.color = color
+        self.life = self.max_life = life
+        self.scale = scale
+        self.vy = vy
+
+    def update(self, dt: float) -> bool:
+        self.life -= dt
+        self.y += self.vy * dt
+        self.vy *= max(0.0, 1.0 - 2.0 * dt)
+        return self.life > 0
+
+    def draw(self, surf: pygame.Surface) -> None:
+        from . import font
+
+        t = max(0.0, self.life / self.max_life)
+        if t < 0.4 and int(t * 30) % 2 == 0:
+            return
+        font.draw(surf, self.text, int(self.x), int(self.y), self.color, self.scale, align="center")
+
+
+class ScreenShake:
+    def __init__(self):
+        self.trauma = 0.0
+        self.offset = (0, 0)
+        self._t = 0.0
+        self.kick = [0.0, 0.0]
+
+    def add(self, amount: float, direction: float | None = None) -> None:
+        """Add trauma; ``direction`` adds a short shove along that angle."""
+        self.trauma = min(1.0, self.trauma + amount)
+        if direction is not None:
+            self.kick[0] += math.cos(direction) * amount * 5.0
+            self.kick[1] += math.sin(direction) * amount * 5.0
+            limit = 5.0
+            self.kick[0] = max(-limit, min(limit, self.kick[0]))
+            self.kick[1] = max(-limit, min(limit, self.kick[1]))
+
+    def update(self, dt: float) -> None:
+        self._t += dt
+        self.trauma = max(0.0, self.trauma - dt * 1.9)
+        damp = max(0.0, 1.0 - dt * 7.5)
+        self.kick[0] *= damp
+        self.kick[1] *= damp
+        power = self.trauma ** 2
+        if power <= 0.001 and abs(self.kick[0]) + abs(self.kick[1]) < 0.2:
+            self.offset = (0, 0)
+            return
+        amp = 7.0 * power
+        dx = math.sin(self._t * 47.0) * amp + math.sin(self._t * 91.0) * amp * 0.4
+        dy = math.cos(self._t * 53.0) * amp + math.cos(self._t * 83.0) * amp * 0.4
+        self.offset = (int(dx + self.kick[0]), int(dy + self.kick[1]))
+
+
+class Starfield:
+    """Three parallax layers; speed can be boosted for warp transitions."""
+
+    def __init__(self, seed: int = 3, density: float = 1.0):
+        rng = random.Random(seed)
+        self.layers: list[dict] = []
+        # Counts follow the larger 640x360 canvas so the sky keeps roughly
+        # the same star density instead of thinning out; parallax speeds use
+        # the same 5/3 world-scale factor to preserve crossing time.
+        k = S.WORLD_SCALE
+        specs = [
+            (40, 5.0 * k, 1, S.STAR_DIM),
+            (58, 12.0 * k, 1, S.STAR),
+            (36, 24.0 * k, 2, S.STAR),
+        ]
+        for count, speed, size, color in specs:
+            stars = []
+            for _ in range(int(count * density)):
+                stars.append(
+                    [
+                        rng.uniform(0, S.WIDTH),
+                        rng.uniform(0, S.HEIGHT),
+                        rng.uniform(0.55, 1.35),
+                        rng.uniform(0, math.tau),
+                        rng.random() < 0.18,
+                    ]
+                )
+            self.layers.append({"speed": speed, "size": size, "color": color, "stars": stars})
+        # a couple of slowly drifting comets
+        self.comets = [[rng.uniform(0, S.WIDTH), rng.uniform(-20, S.HEIGHT), rng.uniform(0, 6)] for _ in range(2)]
+
+    def update(self, dt: float, speed_mult: float = 1.0) -> None:
+        for layer in self.layers:
+            v = layer["speed"] * speed_mult
+            for st in layer["stars"]:
+                st[1] += v * st[2] * dt
+                st[3] += dt * (0.6 + st[2])
+                if st[1] > S.HEIGHT + 2:
+                    st[1] -= S.HEIGHT + 4
+                    st[0] = random.uniform(0, S.WIDTH)
+        for c in self.comets:
+            c[2] += dt
+            if c[2] > 9:
+                c[0] = random.uniform(0, S.WIDTH)
+                c[1] = random.uniform(-30, 40)
+                c[2] = 0.0
+
+    def draw(self, surf: pygame.Surface, t: float = 0.0) -> None:
+        for layer in self.layers:
+            size = layer["size"]
+            base = layer["color"]
+            for x, y, speed, phase, bright in layer["stars"]:
+                tw = 0.65 + 0.35 * math.sin(t * 2.2 + phase)
+                col = base if tw > 0.8 else S.STEEL_DARK
+                if bright and size >= 2:
+                    pygame.draw.line(surf, col, (int(x) - 1, int(y)), (int(x) + 1, int(y)))
+                    pygame.draw.line(surf, col, (int(x), int(y) - 1), (int(x), int(y) + 1))
+                else:
+                    surf.fill(col, (int(x), int(y), size, size))
+        for x, y, age in self.comets:
+            if age < 8.5:
+                trail = 9
+                for i in range(trail):
+                    a = 1.0 - i / trail
+                    aug = max(0.0, age * 1.2 - i * 0.15)
+                    if aug > 1:
+                        continue
+                    px = int(x - i * 2)
+                    py = int(y - i * 1.2)
+                    col = S.STEEL if a > 0.6 else S.STEEL_DARK
+                    if 0 <= px < S.WIDTH and 0 <= py < S.HEIGHT:
+                        surf.fill(col, (px, py, 1, 1))
+
+
+class Fx:
+    """Bundle of all transient effects owned by a scene."""
+
+    def __init__(self):
+        self.particles: list[Particle] = []
+        self.rings: list[Ring] = []
+        self.floaters: list[Floater] = []
+        self.shake = ScreenShake()
+        self.flash = 0.0
+        self.flash_color = (255, 255, 255)
+
+    # -- emitters ------------------------------------------------------
+    def spark(self, x, y, color, count=6, speed=70.0, life=0.45, size=1, spread=math.tau, direction=0.0):
+        for _ in range(count):
+            a = direction + random.uniform(-spread / 2, spread / 2)
+            sp = random.uniform(speed * 0.35, speed)
+            self.particles.append(
+                Particle(x, y, math.cos(a) * sp, math.sin(a) * sp, random.uniform(life * 0.5, life), color, size, drag=2.2)
+            )
+
+    def explosion(self, x, y, color=S.AMBER, power=1.0, shake=0.35):
+        count = int(16 * power) + 6
+        self.spark(x, y, S.WHITE, count // 3, 120 * power, 0.3, 1)
+        self.spark(x, y, color, count, 95 * power, 0.55, 2 if power > 1 else 1)
+        self.spark(x, y, S.STEEL_DARK, count // 2, 55 * power, 0.9, 1)
+        self.rings.append(Ring(x, y, 10 + 14 * power, 0.35 + 0.1 * power, color, 2))
+        self.rings.append(Ring(x, y, 5 + 7 * power, 0.22, S.WHITE, 1))
+        self.shake.add(shake)
+        self.flash = max(self.flash, 0.12 * power)
+
+    def smoke(self, x, y, count=2, color=S.STEEL_DARK, speed=14.0, life=0.8):
+        for _ in range(count):
+            self.particles.append(
+                Particle(
+                    x + random.uniform(-2, 2), y + random.uniform(-2, 2),
+                    random.uniform(-speed, speed), random.uniform(-speed, 4),
+                    random.uniform(life * 0.6, life), color, 2, drag=1.2,
+                )
+            )
+
+    def trail(self, x, y, color, count=1, spread=6.0, life=0.3, size=1):
+        for _ in range(count):
+            self.particles.append(
+                Particle(
+                    x + random.uniform(-spread, spread), y + random.uniform(-1, 3),
+                    random.uniform(-8, 8), random.uniform(10, 30),
+                    random.uniform(life * 0.5, life), color, size, drag=1.5,
+                )
+            )
+
+    def shard_burst(self, x, y):
+        self.spark(x, y, S.MAGENTA, 14, 80, 0.6, 1)
+        self.rings.append(Ring(x, y, 18, 0.5, S.MAGENTA, 1))
+        self.floater(x, y - 8, "ОСКОЛОК ПАМЯТИ", S.MAGENTA, 1.2, 1, -12)
+
+    def floater(self, x, y, text, color=S.WHITE, life=0.9, scale=1, vy=-18.0):
+        self.floaters.append(Floater(x, y, text, color, life, scale, vy))
+
+    # -- lifecycle -----------------------------------------------------
+    def update(self, dt: float) -> None:
+        self.particles = [p for p in self.particles if p.update(dt)]
+        self.rings = [r for r in self.rings if r.update(dt)]
+        self.floaters = [f for f in self.floaters if f.update(dt)]
+        self.shake.update(dt)
+        self.flash = max(0.0, self.flash - dt * 2.4)
+        if len(self.particles) > 900:
+            del self.particles[: len(self.particles) - 900]
+
+    def draw(self, surf: pygame.Surface) -> None:
+        for p in self.particles:
+            p.draw(surf)
+        for r in self.rings:
+            r.draw(surf)
+        for f in self.floaters:
+            f.draw(surf)
+
+    def draw_flash(self, surf: pygame.Surface) -> None:
+        if self.flash <= 0:
+            return
+        alpha = int(90 * self.flash)
+        if alpha <= 0:
+            return
+        overlay = pygame.Surface(surf.get_size(), pygame.SRCALPHA)
+        overlay.fill((*self.flash_color, alpha))
+        surf.blit(overlay, (0, 0))
+
+
+def explosion_burst(fx: Fx, x: float, y: float, size: str) -> None:
+    if size == "large":
+        fx.explosion(x, y, S.AMBER, 1.4, 0.5)
+        fx.smoke(x, y, 5, life=1.2)
+    elif size == "medium":
+        fx.explosion(x, y, S.AMBER, 1.0, 0.35)
+        fx.smoke(x, y, 3, life=0.9)
+    else:
+        fx.explosion(x, y, S.STEEL, 0.65, 0.22)
+
+
+def draw_pixel_text_outline(surf, text, x, y, color, scale=1, align="center"):
+    from . import font
+
+    font.draw(surf, text, x + scale, y, S.INK, scale, align=align)
+    font.draw(surf, text, x, y + scale, S.INK, scale, align=align)
+    font.draw(surf, text, x, y, color, scale, align=align)

@@ -1,0 +1,776 @@
+"""Ships, bullets, meteors, enemies, bosses, pickups and hazards."""
+from __future__ import annotations
+
+import math
+import random
+
+import pygame
+
+from . import art
+from . import settings as S
+
+
+# ---------------------------------------------------------------------------
+# Projectiles
+# ---------------------------------------------------------------------------
+
+class Bullet:
+    __slots__ = ("pos", "vel", "friendly", "damage", "color", "radius", "life", "alive")
+
+    def __init__(self, x, y, vx, vy, friendly=True, damage=1, color=None, radius=2, life=2.4):
+        self.pos = pygame.Vector2(x, y)
+        self.vel = pygame.Vector2(vx, vy)
+        self.friendly = friendly
+        self.damage = damage
+        self.color = color or (S.CYAN if friendly else S.MAGENTA)
+        self.radius = radius
+        self.life = life
+        self.alive = True
+
+    def update(self, dt: float) -> None:
+        self.pos += self.vel * dt
+        self.life -= dt
+        if self.life <= 0 or self.pos.y < -12 or self.pos.y > S.HEIGHT + 12 or self.pos.x < -12 or self.pos.x > S.WIDTH + 12:
+            self.alive = False
+
+    def draw(self, surf: pygame.Surface) -> None:
+        x, y = int(self.pos.x), int(self.pos.y)
+        if self.friendly:
+            # The tail trails along -vel so diagonal and downward shots read
+            # correctly; straight-up bullets keep the familiar vertical look.
+            speed = self.vel.length()
+            direction = self.vel / speed if speed > 1e-6 else pygame.Vector2(0, -1)
+            cx, cy = self.pos.x, self.pos.y
+            art.blit_glow(surf, x, y, 7, S.CYAN, 62)
+
+            def along(dist: float) -> tuple[int, int]:
+                return int(round(cx + direction.x * dist)), int(round(cy + direction.y * dist))
+
+            pygame.draw.line(surf, S.CYAN_DARK, along(-10), along(-2), 1)
+            pygame.draw.line(surf, S.CYAN_DIM, along(-8), along(-1), 1)
+            pygame.draw.line(surf, S.CYAN, along(-5), along(0), 2)
+            # white-hot tip at the head
+            hx, hy = along(2.5)
+            pygame.draw.line(surf, S.WHITE, along(1), along(3), 1)
+            surf.fill(S.WHITE, (hx, hy, 2, 2))
+            if int(self.life * 30) % 3 == 0:
+                px, py = along(1)
+                nx, ny = int(round(-direction.y)), int(round(direction.x))
+                surf.fill(S.CYAN, (px + nx, py + ny, 2, 1))
+                surf.fill(S.CYAN, (px - nx, py - ny, 2, 1))
+        else:
+            pulse = 0.5 + 0.5 * math.sin(self.life * 22.0)
+            art.blit_glow(surf, x, y, 8, S.MAGENTA, int(48 + 26 * pulse))
+            pygame.draw.circle(surf, S.INK, (x, y), 4)
+            pygame.draw.circle(surf, self.color, (x, y), 3, 1)
+            pygame.draw.circle(surf, S.MAGENTA, (x, y), 2)
+            surf.set_at((x, y), S.WHITE)
+            if pulse > 0.6:
+                surf.fill(S.MAGENTA_DIM, (x - 1, y - 4, 1, 1))
+                surf.fill(S.MAGENTA_DIM, (x + 1, y + 4, 1, 1))
+
+
+# ---------------------------------------------------------------------------
+# Player
+# ---------------------------------------------------------------------------
+
+class Player:
+    def __init__(self, x: float = S.WIDTH / 2, y: float = 297.0):
+        self.pos = pygame.Vector2(x, y)
+        self.vel = pygame.Vector2()
+        self.hull = S.PLAYER_HULL
+        self.max_hull = S.PLAYER_HULL
+        self.shield = 0
+        self.invuln = 0.0
+        self.hit_flash = 0.0
+        self.dash_t = 0.0
+        self.dash_cd = 0.0
+        self.dash_dir = pygame.Vector2()
+        self.fire_t = 0.0
+        self.rapid_t = 0.0
+        self.triple_t = 0.0
+        self.t = 0.0
+        self.alive = True
+        self.lean = 0
+        self.aim = pygame.Vector2(0, -1)
+        self.nose_tilt = 0.0
+        self.last_horizontal = 1.0
+        self.engine_t = 0.0
+
+    # -- verbs ---------------------------------------------------------
+    def hit(self, amount: int) -> bool:
+        if self.invuln > 0 or self.dash_t > 0 or not self.alive:
+            return False
+        if self.shield > 0:
+            self.shield -= 1
+            self.invuln = 0.55
+            self.hit_flash = 0.25
+            return False
+        self.hull -= amount
+        self.invuln = S.PLAYER_INVULN_ON_HIT
+        self.hit_flash = 0.35
+        if self.hull <= 0:
+            self.hull = 0
+            self.alive = False
+        return True
+
+    def heal(self, amount: int) -> None:
+        self.hull = min(self.max_hull, self.hull + amount)
+
+    def add_powerup(self, kind: str) -> None:
+        if kind == "repair":
+            self.heal(30)
+        elif kind == "rapid":
+            self.rapid_t = S.RAPID_TIME
+        elif kind == "triple":
+            self.triple_t = S.TRIPLE_TIME
+        elif kind == "shield":
+            self.shield = min(2, self.shield + 1)
+
+    # -- simulation ----------------------------------------------------
+    def update(self, dt: float, keys: dict, ctx, aim: pygame.Vector2 | None = None) -> None:
+        self.t += dt
+        self.invuln = max(0.0, self.invuln - dt)
+        self.hit_flash = max(0.0, self.hit_flash - dt)
+        self.dash_cd = max(0.0, self.dash_cd - dt)
+        self.rapid_t = max(0.0, self.rapid_t - dt)
+        self.triple_t = max(0.0, self.triple_t - dt)
+        self.fire_t = max(0.0, self.fire_t - dt)
+
+        move = pygame.Vector2(
+            (1 if keys.get("right") else 0) - (1 if keys.get("left") else 0),
+            (1 if keys.get("down") else 0) - (1 if keys.get("up") else 0),
+        )
+        if move.length_squared() > 0:
+            move = move.normalize()
+            if abs(move.x) > 0.1:
+                self.last_horizontal = 1.0 if move.x > 0 else -1.0
+
+        # dash
+        if keys.get("dash") and self.dash_cd <= 0 and self.dash_t <= 0:
+            d = move.copy()
+            if d.length_squared() == 0:
+                d = pygame.Vector2(self.last_horizontal, 0)
+            self.dash_dir = d.normalize()
+            self.dash_t = S.PLAYER_DASH_TIME
+            self.dash_cd = S.PLAYER_DASH_COOLDOWN
+            self.invuln = max(self.invuln, S.PLAYER_INVULN_ON_DASH)
+            ctx.fx.spark(self.pos.x, self.pos.y, S.CYAN, 10, 120, 0.35, 1)
+            ctx.fx.shake.add(0.12)
+            ctx.sfx("dash")
+        if self.dash_t > 0:
+            self.dash_t -= dt
+            self.pos += self.dash_dir * S.PLAYER_DASH_SPEED * dt
+            ctx.fx.trail(self.pos.x - self.dash_dir.x * 6, self.pos.y - self.dash_dir.y * 6, S.CYAN_DIM, 2, 3, 0.28)
+        else:
+            speed = S.PLAYER_FOCUS_SPEED if keys.get("focus") else S.PLAYER_SPEED
+            self.vel = self.vel.move_towards(move * speed, 1400 * dt)
+            self.pos += self.vel * dt
+
+        self.pos.x = max(S.PLAYER_MIN_X, min(S.PLAYER_MAX_X, self.pos.x))
+        self.pos.y = max(S.PLAYER_MIN_Y, min(S.PLAYER_MAX_Y, self.pos.y))
+        target_lean = int(round(self.vel.x / max(1.0, S.PLAYER_SPEED) * 1.5))
+        self.lean = max(-1, min(1, target_lean))
+
+        # Aim direction and the ship's limited visual nose turn.  The body
+        # never rotates fully: the horizontal component of the aim vector
+        # gives a clamped, smoothly interpolated bank towards the cursor.
+        if aim is not None:
+            aim_vec = pygame.Vector2(aim)
+            if aim_vec.length_squared() > 1e-9:
+                self.aim = aim_vec.normalize()
+            else:
+                self.aim = pygame.Vector2(0, -1)
+        else:
+            self.aim = pygame.Vector2(0, -1)
+        limit = math.radians(S.PLAYER_AIM_TILT_DEG)
+        target_tilt = max(-limit, min(limit, math.asin(max(-1.0, min(1.0, self.aim.x)))))
+        diff = target_tilt - self.nose_tilt
+        if abs(diff) < 0.002:
+            self.nose_tilt = target_tilt
+        else:
+            self.nose_tilt += diff * min(1.0, dt * 12.0)
+            self.nose_tilt = max(-limit, min(limit, self.nose_tilt))
+
+        # engine trail
+        self.engine_t += dt
+        if self.engine_t > 0.035:
+            self.engine_t = 0.0
+            ctx.fx.trail(self.pos.x, self.pos.y + 8, S.AMBER_DIM, 1, 3, 0.22)
+
+        # shooting
+        if keys.get("fire") and self.fire_t <= 0:
+            self.fire(ctx)
+
+    def fire(self, ctx) -> None:
+        cooldown = S.FIRE_COOLDOWN_RAPID if self.rapid_t > 0 else S.FIRE_COOLDOWN
+        self.fire_t = cooldown
+        aim = self.aim if self.aim.length_squared() > 1e-9 else pygame.Vector2(0, -1)
+        aim = aim.normalize()
+        # Muzzle sits ahead of the ship along the aim; the classic vertical
+        # fallback keeps the exact old launch point.
+        if abs(aim.x) < 1e-6 and aim.y < 0:
+            x, y = self.pos.x, self.pos.y - 8
+        else:
+            x, y = self.pos.x + aim.x * 9, self.pos.y + aim.y * 9
+        if self.triple_t > 0:
+            directions = (aim.rotate(-11), aim, aim.rotate(11))
+        else:
+            directions = (aim,)
+        for d in directions:
+            ctx.bullets.append(
+                Bullet(x, y, d.x * S.BULLET_SPEED, d.y * S.BULLET_SPEED)
+            )
+        ctx.fx.spark(x, y, S.CYAN, 2, 40, 0.12, 1, spread=1.2,
+                     direction=math.atan2(aim.y, aim.x))
+        ctx.sfx("shoot")
+
+    def draw(self, surf: pygame.Surface) -> None:
+        if not self.alive:
+            return
+        if self.invuln > 0 and int(self.t * 24) % 2 == 0 and self.dash_t <= 0:
+            return
+        x, y = int(self.pos.x), int(self.pos.y)
+        tilt = math.degrees(self.nose_tilt)
+        if self.dash_t > 0:
+            for i in range(1, 4):
+                ghost = art.ship(self.lean, tilt).copy()
+                ghost.set_alpha(70 - i * 16)
+                surf.blit(ghost, (x - ghost.get_width() // 2 - int(self.dash_dir.x * i * 7),
+                                  y - ghost.get_height() // 2 - int(self.dash_dir.y * i * 7)))
+        thrust = 1.0 if self.vel.length_squared() > 0 else 0.55
+        art.draw_engine(surf, x, y + 11, self.t, thrust)
+        art.draw_ship_hit(surf, (x, y), self.lean, self.hit_flash, tilt)
+        if self.shield > 0:
+            art.draw_shield(surf, (x, y), self.t, self.shield)
+
+
+# ---------------------------------------------------------------------------
+# Meteors
+# ---------------------------------------------------------------------------
+
+class Meteor:
+    def __init__(self, x: float, size: str = "medium", speed: float = 87.0, drift: float = 0.0, variant: int | None = None):
+        self.pos = pygame.Vector2(x, -30)
+        self.size = size
+        self.vel = pygame.Vector2(drift, speed)
+        self.radius = art.meteor_radius(size)
+        self.hp = {"small": 1, "medium": 2, "large": 3}[size]
+        self.max_hp = self.hp
+        self.variant = random.randrange(art._METEOR_VARIANTS) if variant is None else variant
+        self.spin = random.uniform(0, 16)
+        self.alive = True
+        self.flash = 0.0
+        self.score = {"small": 20, "medium": 45, "large": 80}[size]
+        self.angle = random.uniform(0, math.tau)
+
+    def update(self, dt: float, ctx) -> None:
+        self.pos += self.vel * dt
+        self.spin = (self.spin + dt * (1.4 + self.vel.length() / 90.0)) % 16
+        self.flash = max(0.0, self.flash - dt)
+        self.angle += dt * 2.4
+        if random.random() < dt * 14:
+            ctx.fx.smoke(self.pos.x, self.pos.y - 2, 1, S.AMBER_DIM, 5, 0.4)
+        if self.pos.y > S.GROUND_Y + 6:
+            self.alive = False
+            ctx.meteor_impact(self.pos.x)
+
+    def damage(self, amount: int, ctx) -> None:
+        self.hp -= amount
+        self.flash = 0.08
+        if self.hp <= 0:
+            self.alive = False
+            ctx.kill_meteor(self)
+
+    def draw(self, surf: pygame.Surface) -> None:
+        frame = int(self.spin) % 16
+        spr = art.meteor_sprite(self.size, self.variant, frame)
+        if self.flash > 0:
+            spr = spr.copy()
+            spr.fill((200, 200, 200, 90), special_flags=pygame.BLEND_RGBA_ADD)
+        x = int(self.pos.x) - spr.get_width() // 2
+        y = int(self.pos.y) - spr.get_height() // 2
+        art.blit_glow(surf, self.pos.x, self.pos.y, self.radius + 5, S.AMBER, 26)
+        surf.blit(spr, (x, y))
+        if self.size == "large":
+            # burning core peeking through cracks
+            pulse = 0.5 + 0.5 * math.sin(self.spin * 2.2 + self.variant)
+            if pulse > 0.55:
+                surf.set_at((int(self.pos.x), int(self.pos.y)), S.AMBER_HOT)
+
+
+# ---------------------------------------------------------------------------
+# Enemies
+# ---------------------------------------------------------------------------
+
+class Enemy:
+    kind = "enemy"
+    contact_damage = 14
+    score = 50
+    radius = 8
+    drop_table = (("repair", 0.06), ("rapid", 0.07), ("triple", 0.12), ("shield", 0.05))
+    shard_chance = 0.0
+
+    def __init__(self, x: float, y: float = -27.0):
+        self.pos = pygame.Vector2(x, y)
+        self.vel = pygame.Vector2()
+        self.hp = 2
+        self.max_hp = 2
+        self.alive = True
+        self.t = random.uniform(0, 6)
+        self.flash = 0.0
+        self.age = 0.0
+
+    def update(self, dt: float, ctx) -> None:
+        raise NotImplementedError
+
+    def damage(self, amount: int, ctx) -> None:
+        self.hp -= amount
+        self.flash = 0.08
+        if self.hp <= 0 and self.alive:
+            self.alive = False
+            ctx.kill_enemy(self)
+        else:
+            ctx.fx.spark(self.pos.x, self.pos.y, S.WHITE, 2, 40, 0.1, 1)
+
+    def drop(self, ctx) -> None:
+        if random.random() < self.shard_chance:
+            ctx.drop_shard(self.pos.x, self.pos.y)
+            return
+        roll = random.random()
+        acc = 0.0
+        for kind, chance in self.drop_table:
+            acc += chance
+            if roll < acc:
+                ctx.drop_pickup(self.pos.x, self.pos.y, kind)
+                return
+
+    def draw(self, surf: pygame.Surface) -> None:
+        raise NotImplementedError
+
+
+class Seeker(Enemy):
+    kind = "seeker"
+    score = 55
+    radius = 7
+    contact_damage = 15
+
+    def __init__(self, x, y=-27.0, speed=113.0):
+        super().__init__(x, y)
+        self.hp = self.max_hp = 2
+        self.base_x = x
+        self.speed = speed
+        self.amp = random.uniform(14, 30) * S.WORLD_SCALE
+        self.freq = random.uniform(1.4, 2.4)
+        self.phase = random.uniform(0, math.tau)
+
+    def update(self, dt, ctx):
+        self.t += dt
+        self.age += dt
+        self.pos.y += self.speed * dt
+        self.pos.x = self.base_x + math.sin(self.t * self.freq + self.phase) * self.amp
+        self.flash = max(0.0, self.flash - dt)
+        if self.pos.y > S.HEIGHT + 20:
+            self.alive = False
+
+    def draw(self, surf):
+        art.draw_seeker(surf, self.pos.x, self.pos.y, self.t, self.flash)
+
+
+class Herald(Enemy):
+    kind = "herald"
+    score = 110
+    radius = 8
+    contact_damage = 18
+    shard_chance = 0.5
+
+    def __init__(self, x, y=-30.0, hover_y=None):
+        super().__init__(x, y)
+        self.hp = self.max_hp = 4
+        self.hover_y = hover_y if hover_y is not None else random.uniform(44, 74) * S.WORLD_SCALE
+        self.fire_t = random.uniform(0.8, 1.6)
+        # Heralds are raiders, not turrets: they hover for a short while and
+        # then retreat.  Without this they pile up and turn the screen into an
+        # impassable bullet wall when the player focuses on meteors and rams.
+        self.life = 9.0
+        self.leaving = False
+
+    def update(self, dt, ctx):
+        self.t += dt
+        self.age += dt
+        self.flash = max(0.0, self.flash - dt)
+        if not self.leaving:
+            self.pos.y += (self.hover_y - self.pos.y) * min(1.0, dt * 1.8)
+            self.pos.x += math.sin(self.t * 1.1) * 15 * dt
+            self.life -= dt
+            self.fire_t -= dt
+            if self.fire_t <= 0:
+                self.fire_t = max(1.15, 1.9 - ctx.difficulty * 0.07)
+                self.shoot(ctx)
+            if self.life <= 0:
+                self.leaving = True
+        else:
+            self.pos.y -= 137 * dt
+            if self.pos.y < -24:
+                self.alive = False
+
+    def shoot(self, ctx):
+        target = ctx.player.pos
+        direction = (target - self.pos)
+        if direction.length_squared() == 0:
+            return
+        direction = direction.normalize()
+        speed = 160 + 40 * ctx.difficulty
+        for offset in (-0.16, 0.0, 0.16) if ctx.difficulty >= 2 else (0.0,):
+            a = math.atan2(direction.y, direction.x) + offset
+            ctx.enemy_bullet(self.pos.x, self.pos.y + 10, math.cos(a) * speed, math.sin(a) * speed)
+        ctx.sfx("enemy_shoot")
+
+    def draw(self, surf):
+        art.draw_herald(surf, self.pos.x, self.pos.y, self.t, self.flash)
+
+
+class Ram(Enemy):
+    kind = "ram"
+    score = 90
+    radius = 7
+    contact_damage = 24
+
+    def __init__(self, x, y=-30.0):
+        super().__init__(x, y)
+        self.hp = self.max_hp = 2
+        self.state = "descend"
+        self.timer = 0.0
+        self.target = pygame.Vector2(x, 0)
+        self.speed = 100.0
+        self.windup = 0.0
+
+    def update(self, dt, ctx):
+        self.t += dt
+        self.age += dt
+        self.flash = max(0.0, self.flash - dt)
+        if self.state == "descend":
+            self.pos.y += self.speed * dt
+            if self.pos.y > 160:
+                self.state = "aim"
+                self.timer = 0.55
+                self.target = ctx.player.pos.copy()
+                ctx.sfx("warning")
+        elif self.state == "aim":
+            self.timer -= dt
+            self.windup = 1.0
+            # track a little, then commit
+            self.target.lerp(ctx.player.pos, min(1.0, dt * 2.0))
+            if self.timer <= 0:
+                self.state = "dive"
+                d = self.target - self.pos
+                if d.length_squared() == 0:
+                    d = pygame.Vector2(0, 1)
+                self.vel = d.normalize() * (500 + 50 * ctx.difficulty)
+                self.windup = 0.0
+                ctx.sfx("dash")
+        else:
+            self.pos += self.vel * dt
+            ctx.fx.trail(self.pos.x, self.pos.y - 10, S.RED_DIM, 1, 2, 0.25)
+            if self.pos.y > S.HEIGHT + 20 or self.pos.x < -20 or self.pos.x > S.WIDTH + 20:
+                self.alive = False
+
+    def draw(self, surf):
+        art.draw_ram(surf, self.pos.x, self.pos.y, self.t, self.windup)
+
+
+# ---------------------------------------------------------------------------
+# Bosses
+# ---------------------------------------------------------------------------
+
+class Harvester:
+    kind = "harvester"
+    name = "СБОРЩИК"
+    max_hp = 110
+    score = 1600
+    radius = 30
+    contact_damage = 26
+
+    def __init__(self):
+        self.pos = pygame.Vector2(S.WIDTH / 2, -67)
+        self.hp = self.max_hp
+        self.alive = True
+        self.entering = True
+        self.t = 0.0
+        self.flash = 0.0
+        self.phase = 1
+        self.attack_t = 2.2
+        self.pattern = 0
+        self.radius = self.radius
+        self.warning = 1.2
+
+    def update(self, dt: float, ctx) -> None:
+        self.t += dt
+        self.flash = max(0.0, self.flash - dt)
+        if self.entering:
+            self.pos.y += (100 - self.pos.y) * min(1.0, dt * 2.2)
+            if self.pos.y > 97:
+                self.entering = False
+            return
+        ratio = self.hp / self.max_hp
+        self.phase = 2 if ratio <= 0.5 else 1
+        self.pos.x = S.WIDTH / 2 + math.sin(self.t * 0.8) * 160
+        self.pos.y = 100 + math.sin(self.t * 1.3) * 10
+        self.attack_t -= dt
+        if self.attack_t <= 0:
+            self.attack_t = 1.65 if self.phase == 2 else 2.2
+            self.pattern = (self.pattern + 1) % 3
+            self.attack(ctx)
+
+    def attack(self, ctx) -> None:
+        if self.pattern == 0:
+            # seed volley
+            for i in range(3):
+                x = self.pos.x + (i - 1) * 37
+                ctx.spawn_meteor(x, "medium", speed=107)
+            ctx.sfx("warning")
+        elif self.pattern == 1:
+            # aimed fan
+            target = ctx.player.pos
+            base = math.atan2(target.y - self.pos.y, target.x - self.pos.x)
+            for off in (-0.34, -0.17, 0.0, 0.17, 0.34):
+                a = base + off
+                ctx.enemy_bullet(self.pos.x, self.pos.y + 20, math.cos(a) * 197, math.sin(a) * 197, damage=10)
+            ctx.sfx("enemy_shoot")
+        else:
+            if self.phase == 2:
+                ctx.spawn_enemy("seeker", self.pos.x - 67)
+                ctx.spawn_enemy("seeker", self.pos.x + 67)
+                ctx.sfx("warning")
+            else:
+                # ring burst downward
+                for i in range(7):
+                    a = math.pi * 0.15 + i * math.pi * 0.7 / 6
+                    ctx.enemy_bullet(self.pos.x, self.pos.y + 17, math.cos(a) * 167, math.sin(a) * 167, damage=8)
+                ctx.sfx("enemy_shoot")
+
+    def damage(self, amount: int, ctx) -> None:
+        self.hp -= amount
+        self.flash = 0.06
+        if self.hp <= 0 and self.alive:
+            self.hp = 0
+            self.alive = False
+            ctx.boss_defeated(self)
+
+    def draw(self, surf: pygame.Surface) -> None:
+        art.draw_harvester(surf, self.pos.x, self.pos.y, self.t, self.hp / self.max_hp, self.flash)
+        if self.entering:
+            for i in range(3):
+                x = self.pos.x + (i - 1) * 50
+                pygame.draw.line(surf, S.RED if int(self.t * 8) % 2 else S.RED_DIM, (x, 0), (x, 67), 1)
+
+
+class Shepherd:
+    kind = "shepherd"
+    name = "ПАСТЫРЬ"
+    # The final boss should feel like a wall, but not like a chore.  310 hp is
+    # long enough for all three phases to breathe and short enough that the
+    # final watch is still a battle, not a siege.  The sprite is drawn at two
+    # thirds of its old size, so the hitbox shrinks with it.
+    max_hp = 310
+    score = 5000
+    radius = 30
+    contact_damage = 30
+
+    def __init__(self):
+        self.pos = pygame.Vector2(S.WIDTH / 2, -117)
+        self.hp = self.max_hp
+        self.alive = True
+        self.entering = True
+        self.t = 0.0
+        self.flash = 0.0
+        self.phase = 1
+        self.attack_t = 2.0
+        self.pattern = 0
+        self.warning = 2.0
+
+    def update(self, dt: float, ctx) -> None:
+        self.t += dt
+        self.flash = max(0.0, self.flash - dt)
+        if self.entering:
+            self.pos.y += (123 - self.pos.y) * min(1.0, dt * 1.6)
+            if self.pos.y > 120:
+                self.entering = False
+            return
+        ratio = self.hp / self.max_hp
+        new_phase = 1 if ratio > 0.66 else (2 if ratio > 0.33 else 3)
+        if new_phase != self.phase:
+            self.phase = new_phase
+            ctx.fx.shake.add(0.6)
+            ctx.fx.flash = 0.5
+            ctx.fx.explosion(self.pos.x, self.pos.y, S.MAGENTA, 2.0, 0.4)
+            ctx.sfx("boss_phase")
+        self.pos.x = S.WIDTH / 2 + math.sin(self.t * 0.45) * 123
+        self.pos.y = 123 + math.sin(self.t * 0.9) * 8
+        self.attack_t -= dt
+        if self.attack_t <= 0:
+            base = {1: 2.1, 2: 1.7, 3: 1.3}[self.phase]
+            self.attack_t = base
+            self.pattern = (self.pattern + 1) % 4
+            self.attack(ctx)
+
+    def attack(self, ctx) -> None:
+        p = self.phase
+        if self.pattern == 0:
+            target = ctx.player.pos
+            base = math.atan2(target.y - self.pos.y, target.x - self.pos.x)
+            for off in (-0.2, 0.0, 0.2):
+                ctx.enemy_bullet(self.pos.x, self.pos.y + 40, math.cos(base + off) * 217, math.sin(base + off) * 217, damage=10)
+            if p >= 2:
+                for off in (-0.1, 0.1):
+                    ctx.enemy_bullet(self.pos.x + 50, self.pos.y + 33, math.cos(base + off) * 183, math.sin(base + off) * 183, damage=10)
+            ctx.sfx("enemy_shoot")
+        elif self.pattern == 1:
+            for _ in range(2 + p):
+                x = random.uniform(40, S.WIDTH - 40)
+                ctx.spawn_meteor(x, random.choice(("small", "medium")), speed=(58 + p * 8) * S.WORLD_SCALE)
+            ctx.sfx("warning")
+        elif self.pattern == 2:
+            if p >= 2:
+                ctx.spawn_hazard(random.uniform(83, S.WIDTH - 83), warn=1.1, active=1.3)
+                if p == 3:
+                    ctx.spawn_hazard(random.uniform(83, S.WIDTH - 83), warn=1.4, active=1.3)
+                ctx.sfx("boss_laser")
+            else:
+                ctx.spawn_enemy("seeker", self.pos.x - 83)
+                ctx.spawn_enemy("seeker", self.pos.x + 83)
+        else:
+            count = 8 + p * 3
+            for i in range(count):
+                a = math.tau * i / count + self.t
+                ctx.enemy_bullet(self.pos.x, self.pos.y, math.cos(a) * 153, math.sin(a) * 153, damage=8)
+            ctx.sfx("enemy_shoot")
+            if p == 3:
+                ctx.spawn_enemy("ram", self.pos.x + random.choice((-100, 100)))
+
+    def damage(self, amount: int, ctx) -> None:
+        self.hp -= amount
+        self.flash = 0.05
+        if self.hp <= 0 and self.alive:
+            self.hp = 0
+            self.alive = False
+            ctx.boss_defeated(self)
+
+    def draw(self, surf: pygame.Surface) -> None:
+        art.draw_shepherd(surf, self.pos.x, self.pos.y, self.t, self.phase, self.flash)
+        if self.entering:
+            for i in range(5):
+                x = int((i + 0.5) * S.WIDTH / 5)
+                pygame.draw.line(surf, S.MAGENTA if int(self.t * 8) % 2 else S.MAGENTA_DIM, (x, 0), (x, 50), 1)
+
+
+# ---------------------------------------------------------------------------
+# Pickups and hazards
+# ---------------------------------------------------------------------------
+
+class Pickup:
+    def __init__(self, x, y, kind="repair"):
+        self.pos = pygame.Vector2(x, y)
+        self.kind = kind
+        self.vel = pygame.Vector2(random.uniform(-13, 13), 43 if kind != "shard" else 23)
+        self.t = random.uniform(0, 5)
+        self.alive = True
+        self.radius = 8
+        self.age = 0.0
+
+    def update(self, dt, ctx):
+        self.t += dt
+        self.age += dt
+        self.vel.y = min(63, self.vel.y + 27 * dt)
+        self.pos += self.vel * dt
+        # gentle magnet
+        d = ctx.player.pos - self.pos
+        if 0 < d.length() < 97:
+            self.pos += d.normalize() * (183 - d.length()) * dt
+        if self.pos.y > S.HEIGHT + 12:
+            self.alive = False
+        if self.age > 14:
+            self.alive = False
+
+    def draw(self, surf):
+        bob = math.sin(self.t * 4.0) * 2
+        x, y = int(self.pos.x), int(self.pos.y + bob)
+        if self.kind == "shard":
+            art.draw_shard(surf, x, y, self.t)
+        else:
+            art.blit_glow(surf, x, y, 10, S.CYAN, 45)
+            spr = art.pickup_sprite(self.kind)
+            surf.blit(spr, (x - spr.get_width() // 2, y - spr.get_height() // 2))
+
+
+class BeamHazard:
+    """Telegraphed vertical beam used by the final boss."""
+
+    def __init__(self, x, warn=1.0, active=1.2):
+        self.x = x
+        self.width = 16
+        self.warn = warn
+        self.active_t = active
+        self.t = 0.0
+        self.alive = True
+        self.damage_dealt = False
+
+    @property
+    def is_active(self) -> bool:
+        return self.t >= self.warn
+
+    def update(self, dt, ctx):
+        self.t += dt
+        if self.is_active and not self.damage_dealt:
+            if abs(ctx.player.pos.x - self.x) < self.width / 2 + 4 and ctx.player.pos.y > 0:
+                if ctx.player.hit(12):
+                    ctx.on_player_hit()
+                self.damage_dealt = True
+        if self.t > self.warn + self.active_t:
+            self.alive = False
+
+    def draw(self, surf):
+        if not self.is_active:
+            if int(self.t * 22) % 2 == 0:
+                y = 0
+                while y < S.HEIGHT:
+                    pygame.draw.line(surf, S.MAGENTA_DIM, (int(self.x), y), (int(self.x), min(S.HEIGHT, y + 4)), 1)
+                    y += 8
+                for side in (-1, 1):
+                    pygame.draw.polygon(
+                        surf, S.MAGENTA,
+                        [(int(self.x + side * 6), 0), (int(self.x + side * 3), 4), (int(self.x + side * 6), 8)],
+                    )
+            return
+        x = int(self.x)
+        pulse = 0.7 + 0.3 * math.sin(self.t * 18)
+        for yy in range(0, S.HEIGHT, 30):
+            art.blit_glow(surf, x, yy, 13, S.MAGENTA, int(55 * pulse))
+            art.blit_glow(surf, x, yy + 15, 8, S.MAGENTA, int(40 * pulse))
+        overlay = pygame.Surface((self.width, S.HEIGHT), pygame.SRCALPHA)
+        overlay.fill((*S.MAGENTA, 70))
+        surf.blit(overlay, (x - self.width // 2, 0))
+        pygame.draw.line(surf, S.MAGENTA, (x - self.width // 2, 0), (x - self.width // 2, S.HEIGHT), 1)
+        pygame.draw.line(surf, S.MAGENTA, (x + self.width // 2, 0), (x + self.width // 2, S.HEIGHT), 1)
+        pygame.draw.line(surf, S.WHITE, (x, 0), (x, S.HEIGHT), 1)
+        # scanning bands
+        for i in range(6):
+            yy = int((self.t * 433 + i * 67) % S.HEIGHT)
+            pygame.draw.line(surf, S.MAGENTA, (x - self.width // 2, yy), (x + self.width // 2, yy), 1)
+        pygame.draw.ellipse(surf, S.WHITE, (x - 9, S.GROUND_Y - 2, 18, 4))
+        art.blit_glow(surf, x, S.GROUND_Y - 2, 20, S.MAGENTA, 80)
+
+
+def make_enemy(kind: str, x: float, difficulty: float = 1.0) -> Enemy:
+    if kind == "herald":
+        e = Herald(x)
+        if difficulty >= 4:
+            # Late heralds die in three hits instead of four: keeps the sky
+            # clear when the player also has meteors and rams to handle.
+            e.hp = e.max_hp = 3
+        return e
+    if kind == "ram":
+        return Ram(x)
+    e = Seeker(x)
+    e.speed = (60 + difficulty * 7) * S.WORLD_SCALE
+    return e

@@ -1,0 +1,359 @@
+from __future__ import annotations
+
+import pygame
+
+from conftest import SilentAudio, advance
+from game import app as app_mod
+from game import save as save_mod
+from game import scenes, settings as S, story
+from game.entities import Shepherd
+from game.scenes import PlayScene
+from game.waves import LEVEL_BY_INDEX
+
+
+def _finish_current_dialogue(app) -> None:
+    assert isinstance(app.scene, scenes.DialogueScene)
+    app.scene.finish()
+
+
+def test_new_game_flows_from_dialogue_to_gameplay(app) -> None:
+    assert isinstance(app.scene, scenes.TitleScene)
+    app.new_game()
+    advance(app, 0.5)
+    assert isinstance(app.scene, scenes.DialogueScene)
+    assert app.scene.lines == story.PROLOGUE
+    _finish_current_dialogue(app)
+    advance(app, 0.5)
+    assert isinstance(app.scene, scenes.DialogueScene)
+    assert app.scene.lines == story.INTROS[1]
+    _finish_current_dialogue(app)
+    advance(app, 0.5)
+    assert isinstance(app.scene, PlayScene)
+    assert app.scene.level.index == 1
+
+
+def test_clearing_a_watch_unlocks_the_next_one(app) -> None:
+    app.start_watch(1, intro=False)
+    advance(app, 0.5)
+    scene = app.scene
+    assert isinstance(scene, PlayScene)
+    scene.state = "play"
+    scene.spawner.stopped = True
+    scene.meteors.clear()
+    scene.enemies.clear()
+    scene.update(1 / 60)
+    assert scene.state == "cleared"
+    advance(app, 2.4)
+    assert app.progress["unlocked"] >= 2
+    assert app.stats.watch == 1
+    assert app.stats.score == scene.score
+    assert isinstance(app.scene, scenes.DialogueScene)
+
+
+def test_clearing_watch_six_opens_the_original_arc(app) -> None:
+    app.start_watch(6, intro=False)
+    advance(app, 0.5)
+    scene = app.scene
+    assert isinstance(scene, PlayScene)
+    scene.state = "play"
+    scene.spawner.stopped = True
+    scene.meteors.clear()
+    scene.enemies.clear()
+    scene.update(1 / 60)
+    advance(app, 2.4)
+    assert isinstance(app.scene, scenes.DialogueScene)
+    assert app.scene.lines == story.OUTROS[6]
+    _finish_current_dialogue(app)
+    advance(app, 0.5)
+    assert isinstance(app.scene, scenes.DialogueScene)
+    assert app.scene.lines == story.INTROS[7]
+    assert "ВАХТА 7" in app.scene.title
+
+
+def test_all_twelve_watches_have_narrative(app) -> None:
+    for index in range(1, S.WATCH_COUNT + 1):
+        assert story.WATCH_NAMES[index]
+        assert story.WATCH_TAGLINES[index]
+        assert story.INTROS[index]
+    for index in range(1, S.WATCH_COUNT):
+        assert story.OUTROS[index]
+    assert S.WATCH_COUNT not in story.OUTROS
+
+
+def test_boss_releases_three_memory_shards(app) -> None:
+    scene = PlayScene(app, LEVEL_BY_INDEX[9])
+    app.scene = scene
+    scene.state = "play"
+    scene.spawner.time = LEVEL_BY_INDEX[9].boss_at - 0.05
+    scene.update(1 / 60)
+    scene.update(0.1)
+    assert scene.boss is not None
+    boss = scene.boss
+    boss.damage(999, scene)
+    assert scene.shards == 3
+    assert scene.state == "boss_dying"
+    for _ in range(150):
+        scene.update(1 / 60)
+    assert scene.state in ("cleared", "done")
+
+
+def test_failing_the_final_watch_gives_the_silence_ending(app) -> None:
+    app.current_watch = S.WATCH_COUNT
+    app.game_over("colony", {"watch": S.WATCH_COUNT, "score": 900, "kills": 7, "shards": 2, "best_combo": 2})
+    advance(app, 0.5)
+    assert isinstance(app.scene, scenes.DialogueScene)
+    assert "ТИШИНА" in app.scene.title
+    _finish_current_dialogue(app)
+    advance(app, 0.5)
+    assert isinstance(app.scene, scenes.EpilogueScene)
+    assert app.scene.kind == "silence"
+    assert "silence" in app.progress["endings"]
+
+
+def test_true_ending_needs_collected_shards(app) -> None:
+    app.stats.shards = S.TRUE_ENDING_SHARDS
+    app.stats.score = 4242
+    app.show_ending()
+    advance(app, 0.5)
+    assert isinstance(app.scene, scenes.DialogueScene)
+    assert "СВЕТ" in app.scene.title
+    _finish_current_dialogue(app)
+    advance(app, 0.5)
+    assert isinstance(app.scene, scenes.EpilogueScene)
+    assert app.scene.kind == "true"
+    assert "true" in app.progress["endings"]
+
+    app.stats.shards = S.TRUE_ENDING_SHARDS - 1
+    app.show_ending()
+    advance(app, 0.5)
+    assert isinstance(app.scene, scenes.DialogueScene)
+    assert "ДОЛГ" in app.scene.title
+
+
+def test_game_over_before_the_final_watch_shows_the_retry_screen(app) -> None:
+    app.current_watch = 4
+    app.game_over("hull", {"watch": 4, "score": 500, "kills": 3, "shards": 1, "best_combo": 2})
+    advance(app, 0.5)
+    assert isinstance(app.scene, scenes.GameOverScene)
+    assert app.scene.reason == "hull"
+    assert app.progress["best_score"] >= 500
+
+
+def test_credits_scene_scrolls_and_finishes(app) -> None:
+    app.stats.score = 777
+    app.show_credits()
+    advance(app, 0.5)
+    assert isinstance(app.scene, scenes.CreditsScene)
+    app.scene.draw(app.canvas)
+    app.scene.update(20.0)
+    assert app.scene.finished
+    app.scene.draw(app.canvas)
+    app.scene.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN))
+    advance(app, 0.5)
+    assert isinstance(app.scene, scenes.TitleScene)
+
+
+def test_title_scene_renders_without_errors(app) -> None:
+    app.scene.t = 1.5
+    app.draw()
+    app.present()
+    assert app.canvas.get_size() == (S.WIDTH, S.HEIGHT)
+
+
+class _FakeEnemy:
+    def __init__(self) -> None:
+        self.pos = pygame.Vector2(100, 100)
+        self.score = 10
+
+    def drop(self, ctx) -> None:
+        pass
+
+
+def test_late_watch_guarantees_a_triple_drop(app) -> None:
+    scene = PlayScene(app, LEVEL_BY_INDEX[10])
+    scene.state = "play"
+    for _ in range(S.TRIPLE_PITY_KILLS):
+        scene.kill_enemy(_FakeEnemy())
+    triples = [p for p in scene.pickups if p.kind == "triple"]
+    assert len(triples) == 1
+    scene.kill_enemy(_FakeEnemy())
+    assert sum(1 for p in scene.pickups if p.kind == "triple") == 1
+
+    # If the guaranteed drop was missed (fell off screen), the next kill
+    # offers another one instead of silently losing the pity reward.
+    scene.pickups.clear()
+    scene.kill_enemy(_FakeEnemy())
+    assert sum(1 for p in scene.pickups if p.kind == "triple") == 1
+
+
+def test_enemy_bullets_are_capped_on_a_crowded_watch(app) -> None:
+    scene = PlayScene(app, LEVEL_BY_INDEX[12])
+    for _ in range(S.MAX_ENEMY_BULLETS * 3):
+        scene.enemy_bullet(100, 100, 0, 40)
+    hostile = sum(1 for b in scene.bullets if not b.friendly)
+    assert hostile == S.MAX_ENEMY_BULLETS
+
+
+def test_every_playable_watch_constructs(app) -> None:
+    for index in range(1, S.WATCH_COUNT + 1):
+        scene = PlayScene(app, LEVEL_BY_INDEX[index])
+        scene.draw(app.canvas)
+        assert scene.level.index == index
+        assert scene.player.max_hull == LEVEL_BY_INDEX[index].player_hull
+        assert scene.player.hull == scene.player.max_hull
+
+
+def test_every_watch_renders_in_active_play(app) -> None:
+    for index in range(1, S.WATCH_COUNT + 1):
+        scene = PlayScene(app, LEVEL_BY_INDEX[index])
+        app.scene = scene
+        scene.state = "play"
+        scene.state_t = 2.0
+        scene.update(1 / 60)
+        scene.draw(app.canvas)
+        app.present()
+        assert app.canvas.get_size() == (S.WIDTH, S.HEIGHT)
+        assert app.window.get_size() == (S.WIDTH, S.HEIGHT)
+
+
+def test_title_help_screen_renders(app) -> None:
+    scene = app.scene
+    assert isinstance(scene, scenes.TitleScene)
+    scene.help_open = True
+    scene.draw(app.canvas)
+    app.present()
+    assert app.canvas.get_size() == (S.WIDTH, S.HEIGHT)
+
+
+def test_final_boss_is_tougher_but_smaller(app) -> None:
+    assert 300 <= Shepherd.max_hp <= 320
+    # The old radius was 44, which hid the whole arena behind the eye.
+    assert Shepherd.radius <= 32
+
+
+def test_boss_spawn_opens_a_cutscene_before_the_fight(app) -> None:
+    scene = PlayScene(app, LEVEL_BY_INDEX[12])
+    app.scene = scene
+    scene.state = "play"
+    scene.spawner.time = LEVEL_BY_INDEX[12].boss_at - 0.01
+    scene.update(1 / 60)
+    assert scene.state == "boss_intro"
+    assert scene.boss is not None
+    assert scene.boss_intro_lines == story.BOSS_INTROS["shepherd"]
+    # Space skips typing, then advances to the fight.
+    for _ in range(20):
+        scene.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE))
+        scene.update(0.05)
+        if scene.state == "play":
+            break
+    assert scene.state == "play"
+    assert scene.boss_warn > 0
+
+
+def test_boss_defeat_plays_a_cutscene_before_the_watch_outro(app) -> None:
+    scene = PlayScene(app, LEVEL_BY_INDEX[9])
+    app.current_watch = 9
+    scene.state = "play"
+    scene.spawner.boss_spawned = True
+    scene.boss = None
+    scene.boss_cleared = True
+    app.finish_watch(scene)
+    advance(app, 0.5)
+    assert isinstance(app.scene, scenes.CutsceneScene)
+    assert app.scene.lines == story.BOSS_OUTROS["harvester"]
+    _finish_current_dialogue(app)
+    advance(app, 0.5)
+    assert isinstance(app.scene, scenes.CutsceneScene)
+    assert app.scene.lines == story.OUTROS[9]
+
+
+def test_cutscenes_use_distinct_backdrops(app) -> None:
+    for index in range(1, S.WATCH_COUNT + 1):
+        scene = scenes.CutsceneScene(
+            app, story.INTROS[index], lambda: None,
+            title=f"ВАХТА {index}", shot=story.INTRO_SHOTS[index],
+        )
+        scene.revealed = 999
+        scene.draw(app.canvas)
+        assert scene.stage == story.INTRO_SHOTS[index]
+    for kind in ("true", "duty", "silence"):
+        info = story.ENDING_INFO[kind]
+        scene = scenes.CutsceneScene(app, info["lines"], lambda: None, shot=info["shot"])
+        scene.revealed = 999
+        scene.draw(app.canvas)
+        assert scene.stage == info["shot"]
+
+
+# ---------------------------------------------------------------------------
+# Campaign progression edge cases
+# ---------------------------------------------------------------------------
+
+
+def test_new_game_resets_the_campaign_to_watch_one(app) -> None:
+    app.progress.update({
+        "unlocked": 12,
+        "days_done": [1, 2, 3],
+        "day_choices": {"1": "sensors", "2": "registry", "3": "beacon"},
+    })
+    app.new_game()
+    assert app.progress["unlocked"] == 1
+    assert app.progress["days_done"] == []
+    assert app.progress["day_choices"] == {}
+    assert app.current_watch == 1
+
+
+def test_new_game_keeps_best_scores_and_endings(app) -> None:
+    app.progress.update({"unlocked": 12, "best_score": 30595, "endings": ["true"]})
+    app.new_game()
+    assert app.progress["best_score"] == 30595
+    assert app.progress["endings"] == ["true"]
+
+
+def test_continue_from_watch_three_stays_at_watch_three(app) -> None:
+    app.progress["unlocked"] = 3
+    app.progress["days_done"] = []
+    app.continue_game()
+    advance(app, 0.5)
+    assert app.current_watch == 3
+    assert isinstance(app.scene, scenes.DialogueScene)
+    assert app.scene.lines == story.INTROS[3]
+
+
+def test_menu_hides_continue_on_a_fresh_save(app) -> None:
+    app.progress["unlocked"] = 1
+    scene = scenes.TitleScene(app)
+    assert "ПРОДОЛЖИТЬ ВАХТУ" not in scene.options
+    app.progress["unlocked"] = 2
+    scene.rebuild_options()
+    assert scene.options[0] == "ПРОДОЛЖИТЬ ВАХТУ"
+
+
+def test_app_can_use_a_throwaway_save_path(tmp_path, monkeypatch) -> None:
+    """Headless runs must not overwrite the player's real save file."""
+    monkeypatch.setattr(app_mod, "Audio", SilentAudio)
+    path = tmp_path / "headless.json"
+    other = app_mod.App(scale=1, headless=True, save_path=str(path))
+    other.start_watch(1, intro=False)
+    assert path.exists()
+    assert save_mod.load(str(path))["unlocked"] == 1
+    pygame.quit()
+
+
+def test_campaign_steps_never_skip_a_watch(app, monkeypatch) -> None:
+    calls: list[tuple] = []
+    monkeypatch.setattr(app, "start_watch", lambda index, intro=True: calls.append(("watch", index)))
+    monkeypatch.setattr(
+        app, "start_day",
+        lambda day, next_watch, briefing=True: calls.append(("day", day, next_watch)),
+    )
+    for watch in range(1, S.WATCH_COUNT):
+        app.progress["days_done"] = []
+        calls.clear()
+        app._after_outro(watch)
+        assert calls, watch
+        kind = calls[0][0]
+        target = calls[0][1] if kind == "watch" else calls[0][2]
+        assert target == watch + 1, (watch, calls)
+    calls.clear()
+    app._after_watch(S.WATCH_COUNT)
+    assert calls == []  # the last watch goes to an ending instead of watch 13
