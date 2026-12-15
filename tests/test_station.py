@@ -49,17 +49,18 @@ def test_room_barks_follow_the_station_deck(app) -> None:
 def test_wasd_walks_while_arrows_aim(app) -> None:
     scene = station.DayShiftScene(app, 1, 5, briefing=False)
     app.scene = scene
-    scene.player.pos.update(160, 320)
+    sx, sy = scene.player_start
+    scene.player.pos.update(sx, sy)
     app.held.add(pygame.K_d)
     scene.update(1 / 60)
-    assert scene.player.pos.x > 160
+    assert scene.player.pos.x > sx
     app.held.clear()
 
-    scene.player.pos.update(160, 320)
+    scene.player.pos.update(sx, sy)
     scene.player.vel.update(0, 0)
     app.held.add(pygame.K_LEFT)
     scene.update(1 / 60)
-    assert abs(scene.player.pos.x - 160) < 0.01
+    assert abs(scene.player.pos.x - sx) < 0.01
     assert scene.aim_vector().x < 0
 
 
@@ -701,57 +702,58 @@ def test_minimap_marks_current_room_and_player(app, day, next_watch) -> None:
 
 
 def test_station_world_and_logical_viewport_geometry_are_preserved() -> None:
-    assert (station.WORLD_W, station.WORLD_H) == (640, 384)
-    assert (station.VIEW_W, station.VIEW_H) == (S.STATION_VIEW_W, S.STATION_VIEW_H) == (384, 216)
-    assert station.VIEW_SCALE_X == pytest.approx(5 / 3)
-    assert station.VIEW_SCALE_Y == pytest.approx(5 / 3)
-    assert station_fx.VIEW_W == S.STATION_VIEW_W
-    assert station_fx.VIEW_H == S.STATION_VIEW_H
+    assert (station.WORLD_W, station.WORLD_H) == (1068, 640)
+    assert (station.VIEW_W, station.VIEW_H) == (S.STATION_VIEW_W, S.STATION_VIEW_H) == (640, 360)
+    assert station.VIEW_SCALE_X == pytest.approx(1.0)
+    assert station.VIEW_SCALE_Y == pytest.approx(1.0)
+    assert station_fx.VIEW_W == S.STATION_VIEW_W == 640
+    assert station_fx.VIEW_H == S.STATION_VIEW_H == 360
+    assert S.WORLD_SCALE == pytest.approx(5 / 3)
 
     expected_rooms = {
         1: {
-            "a": (0, 192, 320, 192),
-            "b": (0, 0, 320, 192),
-            "c": (320, 0, 320, 192),
-            "d": (320, 192, 320, 192),
+            "a": (0, 320, 534, 320),
+            "b": (0, 0, 534, 320),
+            "c": (534, 0, 534, 320),
+            "d": (534, 320, 534, 320),
         },
         2: {
-            "a": (0, 150, 220, 234),
-            "b": (0, 0, 220, 150),
-            "c": (220, 0, 420, 230),
-            "d": (220, 230, 420, 154),
+            "a": (0, 250, 367, 390),
+            "b": (0, 0, 367, 250),
+            "c": (367, 0, 701, 383),
+            "d": (367, 383, 701, 257),
         },
         3: {
-            "a": (0, 0, 250, 192),
-            "b": (250, 0, 390, 192),
-            "c": (0, 192, 390, 192),
-            "d": (390, 192, 250, 192),
+            "a": (0, 0, 417, 320),
+            "b": (417, 0, 651, 320),
+            "c": (0, 320, 650, 320),
+            "d": (650, 320, 418, 320),
         },
     }
     expected_doors = {
         1: [
-            ("a", "b", (138, 168, 44, 48)),
-            ("b", "c", (296, 74, 48, 44)),
-            ("c", "d", (458, 168, 44, 48)),
-            ("a", "d", (296, 266, 48, 44)),
+            ("a", "b", (230, 280, 73, 80)),
+            ("b", "c", (493, 123, 80, 73)),
+            ("c", "d", (763, 280, 73, 80)),
+            ("a", "d", (493, 443, 80, 73)),
         ],
         2: [
-            ("a", "b", (78, 128, 48, 44)),
-            ("b", "c", (198, 56, 44, 48)),
-            ("c", "d", (408, 208, 48, 44)),
-            ("a", "d", (198, 294, 44, 48)),
+            ("a", "b", (130, 213, 80, 73)),
+            ("b", "c", (330, 93, 73, 80)),
+            ("c", "d", (680, 347, 80, 73)),
+            ("a", "d", (330, 490, 73, 80)),
         ],
         3: [
-            ("a", "b", (228, 62, 44, 48)),
-            ("a", "c", (88, 170, 48, 44)),
-            ("b", "d", (492, 170, 48, 44)),
-            ("c", "d", (368, 286, 44, 48)),
+            ("a", "b", (380, 103, 73, 80)),
+            ("a", "c", (147, 283, 80, 73)),
+            ("b", "d", (820, 283, 80, 73)),
+            ("c", "d", (613, 477, 73, 80)),
         ],
     }
     expected_starts = {
-        1: (160.0, 320.0),
-        2: (56.0, 345.0),
-        3: (40.0, 160.0),
+        1: (267.0, 533.0),
+        2: (93.0, 575.0),
+        3: (67.0, 267.0),
     }
     for day in (1, 2, 3):
         geo = station.geometry_for(day)
@@ -764,9 +766,8 @@ def test_station_camera_and_world_layer_keep_logical_framing(app) -> None:
     for day, next_watch in ((1, 5), (2, 9), (3, 12)):
         scene = station.DayShiftScene(app, day, next_watch, briefing=False)
         app.scene = scene
-        assert scene.view.get_size() == (station.VIEW_W, station.VIEW_H) == (384, 216)
-        assert scene.world_scaled.get_size() == (S.WIDTH, S.HEIGHT) == (640, 360)
-        assert scene.map.get_size() == (640, 384)
+        assert scene.view.get_size() == (station.VIEW_W, station.VIEW_H) == (640, 360)
+        assert scene.map.get_size() == (1068, 640)
 
         scene.player.pos.update(*scene.player_start)
         for _ in range(90):
@@ -859,8 +860,8 @@ def test_station_mouse_mapping_canvas_logical_viewport_and_repair(app, monkeypat
     app.scene = scene
     scene.state = "play"
     scene.mouse_active = True
-    scene.camera.update(80, 100)
-    scene.player.pos.update(160, 200)
+    scene.camera.update(120, 160)
+    scene.player.pos.update(220, 300)
 
     app.window = pygame.Surface((800, 600))
     app.present()
@@ -876,9 +877,9 @@ def test_station_mouse_mapping_canvas_logical_viewport_and_repair(app, monkeypat
 
     monkeypatch.setattr(app, "window_to_canvas", spy)
 
-    # World target = player + (60, 0) -> logical viewport -> canvas -> window.
-    canvas_point = ((160 + 60 - 80) * station.VIEW_SCALE_X,
-                    (200 - 100) * station.VIEW_SCALE_Y)
+    # World target = player + (60, 0) -> native viewport (1:1) -> canvas -> window.
+    canvas_point = ((220 + 60 - 120) * station.VIEW_SCALE_X,
+                    (300 - 160) * station.VIEW_SCALE_Y)
     wx, wy = app.canvas_to_window(canvas_point)
     monkeypatch.setattr(pygame.mouse, "get_pos", lambda: (int(round(wx)), int(round(wy))))
 

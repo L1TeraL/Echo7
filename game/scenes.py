@@ -20,7 +20,7 @@ from .entities import (
     Shepherd,
     make_enemy,
 )
-from .fx import Fx, Starfield, explosion_burst
+from .fx import Fx, Ring, Starfield, explosion_burst
 from .waves import LEVEL_BY_INDEX, LevelConfig, Spawner
 
 
@@ -132,9 +132,9 @@ def speaker_color(portrait: str):
     return {
         "sova": S.CYAN,
         "pilot": S.AMBER,
-        "shepherd": S.MAGENTA,
-        "harvester": S.RED,
-        "static": S.STEEL,
+        "shepherd": S.HUD_MAGENTA,
+        "harvester": S.HUD_RED,
+        "static": S.HUD_MUTED,
     }.get(portrait, S.WHITE)
 
 
@@ -192,8 +192,8 @@ def draw_dialogue_box(
     if revealed >= len(text_full) and int(t * 3) % 2 == 0:
         font.draw(surf, "▼", S.WIDTH - 8, area_y, S.AMBER, 1, "right")
     if index is not None and total is not None:
-        font.draw(surf, f"{index + 1}/{total}", S.WIDTH - 10, S.HEIGHT - 9, S.STEEL_MID, 1, "right")
-    font.draw(surf, hint, area_x, S.HEIGHT - 9, S.STEEL_MID, 1)
+        font.draw(surf, f"{index + 1}/{total}", S.WIDTH - 10, S.HEIGHT - 9, S.HUD_MUTED, 1, "right")
+    font.draw(surf, hint, area_x, S.HEIGHT - 9, S.HUD_MUTED, 1)
 
 
 def draw_background(surf, sky, planet, colony, beam, t, planet_x=480, planet_y=10, beam_alpha=110,
@@ -241,6 +241,7 @@ class TitleScene(Scene):
     def __init__(self, app):
         super().__init__(app)
         self.sky = art.build_sky(S.NEBULA_A, seed=5, clear_center=True)
+        self.far_haze = art.build_haze(seed=5)
         self.planet = art.planet_sprite(38)
         self.colony = art.build_colony()
         self.beam = art.build_beam()
@@ -248,8 +249,16 @@ class TitleScene(Scene):
         self.meteors = [self._new_meteor() for _ in range(5)]
         self.ship_x = -50.0
         self.ship_y = 160.0
-        self.punch = 9
+        self.punch = 15
         self.help_open = False
+        self.settings_open = False
+        self.settings_index = 0
+        self.setting_items = (
+            ("bloom", "БЛУМ"),
+            ("chroma", "ХРОМ. АБЕРРАЦИЯ"),
+            ("grain", "ЗЕРНО ПЛЁНКИ"),
+            ("scanlines", "СКАН-ЛИНИИ"),
+        )
         self.selected = 0
         self.blink = 0.0
         self.options: list[str] = []
@@ -260,9 +269,21 @@ class TitleScene(Scene):
         opts = []
         if unlocked > 1:
             opts.append("ПРОДОЛЖИТЬ ВАХТУ")
-        opts += ["НОВАЯ ИГРА", "УПРАВЛЕНИЕ", "ВЫХОД"]
+        opts += ["НОВАЯ ИГРА", "УПРАВЛЕНИЕ", "НАСТРОЙКИ", "ВЫХОД"]
         self.options = opts
         self.selected = min(self.selected, len(opts) - 1)
+
+    def _setting_on(self, key: str) -> bool:
+        if key == "scanlines":
+            return bool(self.app.scanlines_on)
+        return bool(self.app.quality.get(key, True))
+
+    def _toggle_setting(self, key: str) -> None:
+        if key == "scanlines":
+            self.app.scanlines_on = not self.app.scanlines_on
+        else:
+            self.app.quality[key] = not bool(self.app.quality.get(key, True))
+        self.app.audio.play("ui")
 
     def _new_meteor(self):
         size = random.choice(("small", "small", "medium"))
@@ -287,6 +308,19 @@ class TitleScene(Scene):
                 self.help_open = False
                 self.app.audio.play("ui")
             return
+        if self.settings_open:
+            if event.key in (pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_SPACE, pygame.K_BACKSPACE):
+                self.settings_open = False
+                self.app.audio.play("ui")
+            elif event.key in (pygame.K_UP, pygame.K_w):
+                self.settings_index = (self.settings_index - 1) % len(self.setting_items)
+                self.app.audio.play("ui")
+            elif event.key in (pygame.K_DOWN, pygame.K_s):
+                self.settings_index = (self.settings_index + 1) % len(self.setting_items)
+                self.app.audio.play("ui")
+            elif event.key in (pygame.K_LEFT, pygame.K_RIGHT, pygame.K_a, pygame.K_d, pygame.K_e):
+                self._toggle_setting(self.setting_items[self.settings_index][0])
+            return
         if event.key in (pygame.K_UP, pygame.K_w):
             self.selected = (self.selected - 1) % len(self.options)
             self.app.audio.play("ui")
@@ -310,6 +344,9 @@ class TitleScene(Scene):
             self.app.new_game()
         elif choice == "УПРАВЛЕНИЕ":
             self.help_open = True
+        elif choice == "НАСТРОЙКИ":
+            self.settings_open = True
+            self.settings_index = 0
         elif choice == "ВЫХОД":
             self.app.running = False
 
@@ -329,13 +366,19 @@ class TitleScene(Scene):
 
     def draw(self, surf: pygame.Surface) -> None:
         draw_background(surf, self.sky, self.planet, self.colony, self.beam, self.t, 480, 8, 100)
+        haze_off = int((self.t * 4.0) % S.WIDTH)
+        surf.blit(self.far_haze, (-haze_off, 0), special_flags=pygame.BLEND_RGB_ADD)
+        art.draw_light_shafts(surf, self.t, S.AMBER, intensity=11, origin=(470, -24))
         self.stars.draw(surf, self.t)
         for m in self.meteors:
             spr = art.meteor_sprite(m["size"], m["variant"], int(m["spin"]))
             surf.blit(spr, (int(m["x"]), int(m["y"])))
         # passing ship
-        surf.blit(art.ship(0), (int(self.ship_x), int(self.ship_y)))
-        art.draw_engine(surf, self.ship_x + 14, self.ship_y + 25, self.t, 1.0)
+        ship_spr = art.ship(0)
+        surf.blit(ship_spr, (int(self.ship_x), int(self.ship_y)))
+        art.draw_engine(surf, self.ship_x + ship_spr.get_width() // 2,
+                        self.ship_y + ship_spr.get_height() - 3, self.t, 1.0)
+        art.draw_foreground(surf, self.t, alpha_scale=0.95)
 
         # logo glow
         art.blit_glow(surf, S.WIDTH / 2, 82, 112, S.AMBER, 26)
@@ -355,7 +398,7 @@ class TitleScene(Scene):
                 pygame.draw.rect(surf, S.CYAN_DARK, (S.WIDTH // 2 - 106, y - 3, 212, 15))
                 pygame.draw.rect(surf, (*S.CYAN, int(160 * pulse)), (S.WIDTH // 2 - 106, y - 3, 212, 15), 1)
                 font.draw(surf, "▸", S.WIDTH // 2 - 100, y, S.AMBER)
-            font.draw(surf, opt, S.WIDTH // 2, y, S.WHITE if sel else S.STEEL_MID, 1, "center", shadow=S.INK)
+            font.draw(surf, opt, S.WIDTH // 2, y, S.WHITE if sel else S.HUD_MUTED, 1, "center", shadow=S.INK)
 
         unlocked = self.app.progress["unlocked"]
         endings = len(self.app.progress.get("endings", []))
@@ -371,6 +414,30 @@ class TitleScene(Scene):
 
         if self.help_open:
             self.draw_help(surf)
+        if self.settings_open:
+            self.draw_settings(surf)
+
+    def draw_settings(self, surf: pygame.Surface) -> None:
+        shade = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
+        shade.fill((*S.VOID, 150))
+        surf.blit(shade, (0, 0))
+        box = pygame.Rect(160, 96, 320, 158)
+        chamfer_panel(surf, box, S.DEEP, 236, S.CYAN_DIM, 4, S.AMBER)
+        font.draw(surf, "КАЧЕСТВО КАРТИНКИ", box.centerx, box.y + 12, S.AMBER, 1, "center", shadow=S.INK)
+        pygame.draw.line(surf, S.CYAN_DARK, (box.x + 16, box.y + 27), (box.right - 16, box.y + 27), 1)
+        for i, (key, label) in enumerate(self.setting_items):
+            y = box.y + 40 + i * 20
+            sel = i == self.settings_index
+            if sel:
+                pygame.draw.rect(surf, S.CYAN_DARK, (box.x + 16, y - 4, box.width - 32, 15))
+                font.draw(surf, "▸", box.x + 22, y, S.AMBER, 1)
+            font.draw(surf, label, box.x + 36, y, S.WHITE if sel else S.HUD_MUTED, 1,
+                      shadow=S.INK if sel else None)
+            on = self._setting_on(key)
+            col = S.GREEN if on else S.STEEL_DARK
+            font.draw(surf, "ВКЛ" if on else "ВЫКЛ", box.right - 26, y, col, 1, "right")
+        font.draw(surf, "↑↓ — ВЫБОР   ←→/ENTER — ПЕРЕКЛ.   ESC — НАЗАД",
+                  box.centerx, box.bottom - 18, S.STEEL_MID, 1, "center")
 
     def draw_help(self, surf: pygame.Surface) -> None:
         shade = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
@@ -396,7 +463,7 @@ class TitleScene(Scene):
             font.draw(surf, what, 228, y, S.STEEL)
             y += 18
         font.draw(surf, "ЦЕЛЬ: НЕ ДАЙ СЕМЕНАМ И ЖНЕЦАМ ДОСТИЧЬ КОЛОНИИ.", 64, y + 10, S.WHITE)
-        font.draw(surf, "КОМБО РАСТЁТ БЕЗ УРОНА. ОСКОЛКИ ПАМЯТИ МЕНЯЮТ ФИНАЛ.", 64, y + 24, S.STEEL_MID)
+        font.draw(surf, "КОМБО РАСТЁТ БЕЗ УРОНА. ОСКОЛКИ ПАМЯТИ МЕНЯЮТ ФИНАЛ.", 64, y + 24, S.HUD_MUTED)
         font.draw(surf, "ENTER — НАЗАД", S.WIDTH / 2, S.HEIGHT - 44, S.AMBER, 1, "center")
 
 
@@ -470,11 +537,16 @@ class DialogueScene(Scene):
                 self.app.audio.play("type", 0.5)
 
     def draw(self, surf: pygame.Surface) -> None:
-        draw_background(surf, self.sky, self.planet, self.colony, self.beam, self.t, 486, 10, 80)
+        drift_x = math.sin(self.t * 0.16) * 5.0
+        drift_y = math.cos(self.t * 0.11) * 2.0
+        draw_background(surf, self.sky, self.planet, self.colony, self.beam, self.t,
+                        int(486 + drift_x), int(10 + drift_y), 80)
+        art.draw_light_shafts(surf, self.t, S.AMBER, intensity=9, origin=(486, -26))
         self.stars.draw(surf, self.t)
         shade = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
         shade.fill((*S.VOID, 44))
         surf.blit(shade, (0, 0))
+        art.draw_foreground(surf, self.t, alpha_scale=0.9)
 
         top_h = 26
         bot_h = dialogue_bottom_height(self.line)
@@ -482,7 +554,7 @@ class DialogueScene(Scene):
         if self.title:
             font.draw(surf, self.title, 8, 8, S.AMBER, 1)
         if self.subtitle:
-            font.draw(surf, self.subtitle, S.WIDTH - 8, 8, S.STEEL_MID, 1, "right")
+            font.draw(surf, self.subtitle, S.WIDTH - 8, 8, S.HUD_MUTED, 1, "right")
 
         draw_dialogue_box(
             surf, self.line, self.revealed, self.t,
@@ -571,7 +643,11 @@ class CutsceneScene(DialogueScene):
         return x, y
 
     def _base(self, surf, accent_alpha=0, beam_alpha=90, planet_x=500):
-        draw_background(surf, self.sky, self.planet, self.colony, self.beam, self.t, planet_x, 10, beam_alpha)
+        drift_x = math.sin(self.t * 0.14) * 6.0
+        drift_y = math.cos(self.t * 0.10) * 2.0
+        draw_background(surf, self.sky, self.planet, self.colony, self.beam, self.t,
+                        int(planet_x + drift_x), int(10 + drift_y), beam_alpha)
+        art.draw_light_shafts(surf, self.t, S.AMBER, intensity=9, origin=(planet_x, -28))
         self.stars.draw(surf, self.t)
         if accent_alpha:
             wash = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
@@ -596,12 +672,14 @@ class CutsceneScene(DialogueScene):
         t = self.t
         cx = S.WIDTH // 2
 
-        def backdrop(alpha: int) -> None:
+        def backdrop(alpha: int, shaft_color=S.CYAN) -> None:
             """Nebula underlay plus a dark wash: colour without losing mood."""
             surf.blit(self.sky, (0, 0))
             shade = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
             shade.fill((5, 7, 16, alpha))
             surf.blit(shade, (0, 0))
+            art.draw_light_shafts(surf, t, shaft_color, intensity=max(5, 18 - alpha // 12),
+                                  origin=(cx + 40, -28))
 
         if shot == "silence":
             backdrop(150)
@@ -612,7 +690,7 @@ class CutsceneScene(DialogueScene):
             return
 
         if shot == "beacon":
-            backdrop(170)
+            backdrop(170, S.AMBER)
             self.stars.draw(surf, t)
             self.beam.set_alpha(210)
             surf.blit(self.beam, (cx - self.beam.get_width() // 2, 0))
@@ -631,8 +709,10 @@ class CutsceneScene(DialogueScene):
         if shot == "launch":
             sx, sy = self._ship_pos()
             art.blit_glow(surf, sx, sy + 18, 30, S.AMBER, 42)
-            surf.blit(art.ship(0), (int(sx) - 14, int(sy) - 14))
-            art.draw_engine(surf, sx, sy + 18, t, 1.0)
+            ship_spr = art.ship(0)
+            surf.blit(ship_spr, (int(sx) - ship_spr.get_width() // 2,
+                                 int(sy) - ship_spr.get_height() // 2))
+            art.draw_engine(surf, sx, sy + 15, t, 1.0)
             for i in range(3):
                 px = S.WIDTH * 0.5 + (i - 1) * 13
                 pygame.draw.line(surf, S.AMBER_DIM, (px, S.GROUND_Y - 4), (px, S.GROUND_Y - 14), 1)
@@ -742,6 +822,8 @@ class CutsceneScene(DialogueScene):
     # -- frame ---------------------------------------------------------
     def draw(self, surf: pygame.Surface) -> None:
         self._draw_stage(surf, self.stage)
+        # Foreground depth layer: everything staged sits behind this frame.
+        art.draw_foreground(surf, self.t, alpha_scale=0.84)
         self.fx.draw(surf)
         self.fx.draw_flash(surf)
 
@@ -751,7 +833,7 @@ class CutsceneScene(DialogueScene):
         if self.title:
             font.draw(surf, self.title, 8, 8, S.AMBER, 1)
         if self.subtitle:
-            font.draw(surf, self.subtitle, S.WIDTH - 8, 8, S.STEEL_MID, 1, "right")
+            font.draw(surf, self.subtitle, S.WIDTH - 8, 8, S.HUD_MUTED, 1, "right")
         # a tiny "film" caption keeps the staged shots readable as cutscenes
         font.draw(surf, "ЭХО-7 · ЗАПИСЬ СМОТРИТЕЛЯ", S.WIDTH // 2, 17, S.STEEL_DARK, 1, "center")
 
@@ -800,10 +882,13 @@ class PlayScene(Scene):
             for _ in range(24)
         ]
         self.stars = Starfield(seed=60 + level.index, density=level.stars)
+        # Layer 1.5: soft, out-of-focus far nebula haze and volumetric shafts
+        self.far_haze = art.build_haze(seed=40 + level.index)
         # Slight shadow crush separates deep space from the nebula; bloom is
         # applied after it so highlights stay bright.
-        self.punch = 25 if level.index == 12 else 21
+        self.punch = 30 if level.index == 12 else 22
         self.bloom = 64
+        self.score_shown = 0.0
         self.fx = Fx()
         self.player = Player()
         # Late watches get a slightly tougher hull so a single mistake in a
@@ -895,6 +980,10 @@ class PlayScene(Scene):
         if y is not None:
             enemy.pos.y = y
         self.enemies.append(enemy)
+        # incoming-warp telegraph so spawns never feel like unfair pop-ins
+        sy = y if y is not None else 8.0
+        self.fx.rings.append(Ring(x, sy, 16, 0.35, S.MAGENTA, 1))
+        self.fx.spark(x, sy, S.MAGENTA, 3, 34, 0.22, 1)
 
     def spawn_boss(self, kind: str) -> None:
         self.boss = Harvester() if kind == "harvester" else Shepherd()
@@ -1028,7 +1117,10 @@ class PlayScene(Scene):
             self.meteors.append(child)
 
     def kill_enemy(self, e) -> None:
-        explosion_burst(self.fx, e.pos.x, e.pos.y, "small")
+        self.fx.explosion(e.pos.x, e.pos.y, S.MAGENTA, 1.0, 0.32)
+        self.fx.smoke(e.pos.x, e.pos.y, 3, S.STEEL_DARK, 16, 0.8)
+        self.fx.debris(e.pos.x, e.pos.y, S.MAGENTA, 7, 95)
+        self.fx.impact(e.pos.x, e.pos.y, S.AMBER, 0.9, 0.14)
         self.sfx("explode", 0.5)
         self.add_kill(e.score, e.pos.x, e.pos.y, S.MAGENTA)
         e.drop(self)
@@ -1044,6 +1136,13 @@ class PlayScene(Scene):
         self.score += b.score
         self.boss_cleared = True
         self.fx.explosion(b.pos.x, b.pos.y, S.MAGENTA, 2.4, 0.9)
+        self.fx.explosion(b.pos.x - 34, b.pos.y + 14, S.AMBER, 1.3, 0.3)
+        self.fx.explosion(b.pos.x + 38, b.pos.y - 10, S.CYAN, 1.2, 0.3)
+        self.fx.debris(b.pos.x, b.pos.y, S.MAGENTA, 22, 170)
+        self.fx.debris(b.pos.x, b.pos.y, S.AMBER, 12, 130)
+        self.fx.rings.append(Ring(b.pos.x, b.pos.y, 130, 0.9, S.MAGENTA, 3))
+        self.fx.rings.append(Ring(b.pos.x, b.pos.y, 88, 0.65, S.WHITE, 2))
+        self.fx.impact(b.pos.x, b.pos.y, S.MAGENTA, 1.4, 0.25)
         self.fx.flash = 0.8
         self.sfx("explode_big")
         self.boss = None
@@ -1161,6 +1260,10 @@ class PlayScene(Scene):
         self.state_t += dt
         self.fx.update(dt)
         self.boss_warn = max(0.0, self.boss_warn - dt)
+        # Score odometer eases toward the real value (HUD micro-animation).
+        self.score_shown += (self.score - self.score_shown) * min(1.0, dt * 9.0)
+        if abs(self.score - self.score_shown) < 0.6:
+            self.score_shown = float(self.score)
 
         if self.state == "title":
             if self.state_t > 2.6:
@@ -1313,6 +1416,7 @@ class PlayScene(Scene):
             for m in self.meteors:
                 if m.alive and (m.pos - b.pos).length_squared() <= (m.radius + b.radius) ** 2:
                     m.damage(b.damage, self)
+                    self.fx.impact(bx, by, S.AMBER, 0.55, 0.05)
                     hit = True
                     break
             if hit:
@@ -1321,7 +1425,7 @@ class PlayScene(Scene):
             for e in self.enemies:
                 if e.alive and (e.pos - b.pos).length_squared() <= (e.radius + b.radius) ** 2:
                     e.damage(b.damage, self)
-                    self.fx.spark(bx, by, S.WHITE, 2, 44, 0.12, 1)
+                    self.fx.impact(bx, by, S.MAGENTA, 0.6, 0.06)
                     hit = True
                     break
             if hit:
@@ -1330,7 +1434,7 @@ class PlayScene(Scene):
             if self.boss is not None:
                 if (self.boss.pos - b.pos).length_squared() <= (self.boss.radius + b.radius) ** 2:
                     self.boss.damage(b.damage, self)
-                    self.fx.spark(bx, by, S.MAGENTA, 2, 50, 0.12, 1)
+                    self.fx.impact(bx, by, S.MAGENTA, 0.75, 0.08)
                     b.alive = False
 
         # enemy bullets
@@ -1340,7 +1444,7 @@ class PlayScene(Scene):
             if (player.pos - b.pos).length_squared() <= (6 + b.radius) ** 2:
                 if player.hit(b.damage):
                     self.on_player_hit()
-                self.fx.spark(b.pos.x, b.pos.y, S.MAGENTA, 3, 50, 0.16, 1)
+                self.fx.impact(b.pos.x, b.pos.y, S.MAGENTA, 1.0, 0.16)
                 b.alive = False
 
         # contact with meteors
@@ -1429,6 +1533,12 @@ class PlayScene(Scene):
         for lx, ly, phase, col in self.colony_lights:
             if math.sin(self.t * 1.8 + phase) > 0.35:
                 world.fill(col, (int(lx), int(ly), 1, 1))
+        # Far out-of-focus haze (parallax layer 1.5), scrolling very slowly.
+        haze_off = int((self.t * 5.0 + parallax * 0.012) % S.WIDTH)
+        world.blit(self.far_haze, (-haze_off, 0), special_flags=pygame.BLEND_RGB_ADD)
+        # Soft light shafts from the upper right, breathing with the beacon.
+        art.draw_light_shafts(world, self.t, self.level.accent if self.level.index % 3 else S.AMBER,
+                              intensity=12 + int(4 * math.sin(self.t * 0.6)), origin=(486, -30))
         self.stars.draw(world, self.t)
         # slow foreground dust drifting past the camera
         for d in self.fg_dust:
@@ -1454,6 +1564,8 @@ class PlayScene(Scene):
             b.draw(world)
         self.player.draw(world)
         self.fx.draw(world)
+        # Dark foreground silhouette layer with a tiny parallax sway.
+        art.draw_foreground(world, self.t, parallax=parallax, alpha_scale=0.92)
         ox, oy = self.fx.shake.offset
         surf.fill(S.VOID)
         surf.blit(world, (ox, oy))
@@ -1493,7 +1605,7 @@ class PlayScene(Scene):
         chamfer_panel(surf, (3, 3, 118, 45), S.VOID, 206, border_l, 3, S.CYAN_DIM)
 
         # hull
-        font.draw(surf, "КОРПУС", 8, 5, S.STEEL_MID, 1)
+        font.draw(surf, "КОРПУС", 8, 5, S.HUD_MUTED, 1)
         col = S.GREEN if hull_ratio > 0.55 else (S.AMBER if hull_ratio > 0.28 else S.RED)
         segmented_bar(surf, 8, 13, 70, 4, hull_ratio, col, 10, S.CYAN_DARK)
         # shield pips
@@ -1506,7 +1618,7 @@ class PlayScene(Scene):
                 art.blit_glow(surf, cx + 2, 14, 7, S.CYAN, 28)
 
         # colony
-        font.draw(surf, "КОЛОНИЯ", 8, 21, S.STEEL_MID, 1)
+        font.draw(surf, "КОЛОНИЯ", 8, 21, S.HUD_MUTED, 1)
         cr = self.colony_hull / self.colony_max
         ccol = S.GREEN if cr > 0.5 else (S.AMBER if cr > 0.25 else S.RED)
         segmented_bar(surf, 8, 29, 70, 4, cr, ccol, 10, S.CYAN_DARK)
@@ -1525,8 +1637,12 @@ class PlayScene(Scene):
 
         # right score plate
         chamfer_panel(surf, (S.WIDTH - 107, 3, 104, 48), S.VOID, 210, S.CYAN_DARK, 3, S.AMBER_DIM)
-        font.draw(surf, "СЧЁТ", S.WIDTH - 8, 6, S.STEEL_MID, 1, "right")
-        font.draw(surf, f"{self.score:06d}", S.WIDTH - 8, 14, S.WHITE, 2, "right", shadow=S.INK)
+        font.draw(surf, "СЧЁТ", S.WIDTH - 8, 6, S.HUD_MUTED, 1, "right")
+        counting = abs(self.score - self.score_shown) > 1.0
+        score_col = S.AMBER_HOT if counting else S.WHITE
+        if counting:
+            art.blit_glow(surf, S.WIDTH - 48, 24, 34, S.AMBER, 22)
+        font.draw(surf, f"{int(round(self.score_shown)):06d}", S.WIDTH - 8, 14, score_col, 2, "right", shadow=S.INK)
         # combo
         if self.multiplier > 1:
             font.draw(surf, f"x{self.multiplier}", S.WIDTH - 8, 31, S.AMBER, 2, "right", shadow=S.INK)
@@ -1546,14 +1662,14 @@ class PlayScene(Scene):
         pygame.draw.line(surf, S.CYAN_DARK, (cx + tw // 2 + 4, 8), (cx + tw // 2 + 14, 8), 1)
         surf.fill(S.AMBER, (cx - tw // 2 - 16, 8, 1, 1))
         surf.fill(S.AMBER, (cx + tw // 2 + 16, 8, 1, 1))
-        font.draw(surf, f"◆ {self.shards}", cx, 14, S.MAGENTA, 1, "center", shadow=S.INK)
+        font.draw(surf, f"◆ {self.shards}", cx, 14, S.HUD_MAGENTA, 1, "center", shadow=S.INK)
 
         # boss bar on its own dark plate so the beacon beam never washes it out
         if self.boss is not None:
             bw = 128
             bx = cx - bw // 2
             chamfer_panel(surf, (bx - 5, 22, bw + 10, 17), S.VOID, 190, S.RED_DIM, 3, S.MAGENTA_DIM)
-            font.draw(surf, self.boss.name, cx, 23, S.MAGENTA, 1, "center", shadow=S.INK)
+            font.draw(surf, self.boss.name, cx, 23, S.HUD_MAGENTA, 1, "center", shadow=S.INK)
             bar(surf, bx, 32, bw, 4, self.boss.hp / self.boss.max_hp, S.MAGENTA, S.RED_DIM)
             # bright leading edge marks current health
             hx = bx + int(bw * max(0.0, min(1.0, self.boss.hp / self.boss.max_hp)))
@@ -1594,7 +1710,7 @@ class PlayScene(Scene):
             pygame.draw.rect(surf, col, (0, 0, S.WIDTH, 2))
             pygame.draw.rect(surf, col, (0, S.HEIGHT - 2, S.WIDTH, 2))
         font.draw(surf, "ПРЕДУПРЕЖДЕНИЕ", 8, 8, col, 1)
-        font.draw(surf, "БОСС", S.WIDTH - 8, 8, S.STEEL_MID, 1, "right")
+        font.draw(surf, "БОСС", S.WIDTH - 8, 8, S.HUD_MUTED, 1, "right")
         name = self.boss.name if self.boss is not None else "РОЙ"
         font.draw(surf, name, S.WIDTH / 2, 48, S.WHITE, 2, "center", shadow=S.INK)
         font.draw(surf, "ОН УЖЕ ЗДЕСЬ", S.WIDTH / 2, 68, S.STEEL, 1, "center")
@@ -1610,7 +1726,7 @@ class PlayScene(Scene):
         if int(t * 6) % 2 == 0:
             pygame.draw.rect(surf, S.RED_DIM, (0, 0, S.WIDTH, 3))
             pygame.draw.rect(surf, S.RED_DIM, (0, S.HEIGHT - 3, S.WIDTH, 3))
-        font.draw(surf, "ТРЕВОГА", S.WIDTH / 2, 112, S.RED, 3, "center", shadow=S.INK)
+        font.draw(surf, "ТРЕВОГА", S.WIDTH / 2, 112, S.HUD_RED, 3, "center", shadow=S.INK)
         name = self.boss.name if self.boss is not None else ""
         font.draw(surf, name, S.WIDTH / 2, 146, S.AMBER, 2, "center", shadow=S.INK)
         font.draw(surf, "РОЙ НАРУШИЛ ГРАНИЦУ СВЕТА", S.WIDTH / 2, 168, S.STEEL, 1, "center")
@@ -1624,7 +1740,7 @@ class PlayScene(Scene):
         pygame.draw.line(surf, S.AMBER_DIM, (0, 222), (S.WIDTH, 222))
         font.draw(surf, f"ВАХТА {self.level.index}", S.WIDTH / 2, 150, S.AMBER, 1, "center")
         font.draw(surf, story.WATCH_NAMES.get(self.level.index, ""), S.WIDTH / 2, 162, S.WHITE, 3, "center", shadow=S.INK)
-        font.draw(surf, story.WATCH_TAGLINES.get(self.level.index, ""), S.WIDTH / 2, 190, S.STEEL_MID, 1, "center")
+        font.draw(surf, story.WATCH_TAGLINES.get(self.level.index, ""), S.WIDTH / 2, 190, S.HUD_MUTED, 1, "center")
         if int(self.t * 2) % 2 == 0:
             font.draw(surf, "ПРОБЕЛ — НАЧАТЬ", S.WIDTH / 2, 206, S.CYAN_DIM, 1, "center")
 
@@ -1632,7 +1748,7 @@ class PlayScene(Scene):
         shade = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
         shade.fill((*S.VOID, 150))
         surf.blit(shade, (0, 0))
-        font.draw(surf, "ВАХТА ПРОЙДЕНА", S.WIDTH / 2, 118, S.GREEN, 2, "center", shadow=S.INK)
+        font.draw(surf, "ВАХТА ПРОЙДЕНА", S.WIDTH / 2, 118, S.HUD_GREEN, 2, "center", shadow=S.INK)
         font.draw(surf, f"СЧЁТ {self.score:06d}", S.WIDTH / 2, 146, S.WHITE, 1, "center")
         font.draw(surf, f"ОСКОЛКИ {self.shards}   ЛУЧШЕЕ КОМБО x{self.best_combo}", S.WIDTH / 2, 164, S.STEEL, 1, "center")
         if self.level.index < S.WATCH_COUNT:
@@ -1694,7 +1810,7 @@ class GameOverScene(Scene):
         pygame.draw.rect(surf, S.RED_DIM, (0, S.HEIGHT - 2, S.WIDTH, 2))
         # glitch title
         ox = int(math.sin(self.t * 3.1) * 2)
-        font.draw(surf, "СИГНАЛ ПОТЕРЯН", S.WIDTH / 2 + ox, 88, S.RED, 3, "center", shadow=S.INK)
+        font.draw(surf, "СИГНАЛ ПОТЕРЯН", S.WIDTH / 2 + ox, 88, S.HUD_RED, 3, "center", shadow=S.INK)
         font.draw(surf, "СИГНАЛ ПОТЕРЯН", S.WIDTH / 2 - ox, 88, S.MAGENTA_DIM, 3, "center")
         reason = "КОРПУС РАЗРУШЕН" if self.reason == "hull" else "КОЛОНИЯ ПОТЕРЯНА"
         font.draw(surf, reason, S.WIDTH / 2, 120, S.STEEL, 1, "center")
@@ -1707,12 +1823,12 @@ class GameOverScene(Scene):
         ]
         y = 150
         for label, value in rows:
-            font.draw(surf, label, 132, y, S.STEEL_MID)
+            font.draw(surf, label, 132, y, S.HUD_MUTED)
             font.draw(surf, value, S.WIDTH - 132, y, S.WHITE, 1, "right")
             y += 13
         if int(self.t * 2) % 2 == 0:
             font.draw(surf, "R — ПОВТОРИТЬ ВАХТУ", S.WIDTH / 2, 244, S.AMBER, 1, "center")
-        font.draw(surf, "ESC / Q — В МЕНЮ", S.WIDTH / 2, 262, S.STEEL_MID, 1, "center")
+        font.draw(surf, "ESC / Q — В МЕНЮ", S.WIDTH / 2, 262, S.HUD_MUTED, 1, "center")
 
 
 # ---------------------------------------------------------------------------
@@ -1750,7 +1866,7 @@ class EpilogueScene(Scene):
                         130 if self.kind == "true" else 60)
         self.stars.draw(surf, self.t)
         letterbox(surf, 24, 40)
-        font.draw(surf, self.info["title"], S.WIDTH / 2, 42, S.AMBER if self.kind == "true" else S.MAGENTA, 3, "center", shadow=S.INK)
+        font.draw(surf, self.info["title"], S.WIDTH / 2, 42, S.AMBER if self.kind == "true" else S.HUD_MAGENTA, 3, "center", shadow=S.INK)
         font.draw(surf, self.info["subtitle"], S.WIDTH / 2, 68, S.STEEL, 1, "center")
         font.draw_wrapped(surf, self.info["epilogue"], 60, 86, S.WHITE, S.WIDTH - 120, 1, 3, S.INK)
         if self.echo is not None:
@@ -1768,12 +1884,12 @@ class EpilogueScene(Scene):
         ]
         y = panel_y + 8
         for label, value in rows:
-            font.draw(surf, label, 134, y, S.STEEL_MID)
+            font.draw(surf, label, 134, y, S.HUD_MUTED)
             font.draw(surf, value, S.WIDTH - 134, y, S.WHITE, 1, "right")
             y += 13
         font.draw(surf, "ENTER — ТИТРЫ", S.WIDTH / 2, 282, S.CYAN, 1, "center")
         if int(self.t * 2) % 2 == 0:
-            font.draw(surf, "СПАСИБО ЗА ИГРУ", S.WIDTH / 2, 298, S.STEEL_MID, 1, "center")
+            font.draw(surf, "СПАСИБО ЗА ИГРУ", S.WIDTH / 2, 298, S.HUD_MUTED, 1, "center")
 
 
 class CreditsScene(Scene):
@@ -1826,9 +1942,9 @@ class CreditsScene(Scene):
         ]
         y = 158
         for label, value in rows:
-            font.draw(surf, label, 162, y, S.STEEL_MID)
+            font.draw(surf, label, 162, y, S.HUD_MUTED)
             font.draw(surf, value, S.WIDTH - 162, y, S.WHITE, 1, "right")
             y += 13
         if int(self.t * 2) % 2 == 0:
             font.draw(surf, "ENTER — В МЕНЮ", S.WIDTH / 2, 288, S.CYAN, 1, "center")
-        font.draw(surf, "СПАСИБО, ЧТО ДОСМОТРЕЛ ДО КОНЦА.", S.WIDTH / 2, 306, S.STEEL_MID, 1, "center")
+        font.draw(surf, "СПАСИБО, ЧТО ДОСМОТРЕЛ ДО КОНЦА.", S.WIDTH / 2, 306, S.HUD_MUTED, 1, "center")

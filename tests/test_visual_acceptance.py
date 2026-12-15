@@ -1,0 +1,133 @@
+"""Automated checks for the visual acceptance checklist (audit §8.2)."""
+from __future__ import annotations
+
+import statistics
+import time
+
+import pygame
+import pytest
+
+from game import art, scenes, settings as S, station, station_art
+from game.waves import LEVEL_BY_INDEX
+from tools import shots
+
+
+def _channel(v: int) -> float:
+    v = v / 255.0
+    return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+
+
+def contrast(a, b) -> float:
+    la = 0.2126 * _channel(a[0]) + 0.7152 * _channel(a[1]) + 0.0722 * _channel(a[2])
+    lb = 0.2126 * _channel(b[0]) + 0.7152 * _channel(b[1]) + 0.0722 * _channel(b[2])
+    hi, lo = max(la, lb), min(la, lb)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def test_hud_text_contrast_meets_seven_to_one() -> None:
+    # Worst realistic HUD plate: VOID at alpha 214 over a fairly bright scene.
+    plate = tuple(
+        int(round(bg * (214 / 255) + scene_c * (41 / 255)))
+        for bg, scene_c in zip(S.VOID, (60, 60, 90))
+    )
+    for color in (S.WHITE, S.HUD_MUTED, S.CYAN, S.AMBER, S.HUD_MAGENTA, S.HUD_RED, S.HUD_GREEN):
+        assert contrast(color, plate) >= 7.0, color
+    # The old muted colours were below the threshold; document why the HUD
+    # uses dedicated bright text variants.
+    assert contrast(S.STEEL_MID, plate) < 7.0
+
+
+def test_postprocess_fits_budget(app) -> None:
+    scene = scenes.PlayScene(app, LEVEL_BY_INDEX[8])
+    shots.populate_play(scene, watch=8, aim_target=(556, 148))
+    app.scene = scene
+    for _ in range(5):
+        scene.draw(app.canvas)
+        app._postprocess()
+    post_times: list[float] = []
+    total_times: list[float] = []
+    for _ in range(30):
+        t0 = time.perf_counter()
+        scene.draw(app.canvas)
+        t1 = time.perf_counter()
+        app._postprocess()
+        t2 = time.perf_counter()
+        post_times.append((t2 - t1) * 1000.0)
+        total_times.append((t2 - t0) * 1000.0)
+    assert statistics.median(post_times) <= 2.5
+    assert statistics.median(total_times) <= 16.67
+
+
+def test_hero_ship_has_hd_pixel_size_and_engine_glow() -> None:
+    ship = art.ship(0)
+    assert 32 <= ship.get_width() <= 40
+    assert 32 <= ship.get_height() <= 40
+    surf = pygame.Surface((120, 120))
+    surf.fill((0, 0, 0))
+    art.draw_engine(surf, 60, 40, 0.4, 1.0)
+    lit = sum(
+        1
+        for y in range(120)
+        for x in range(120)
+        if surf.get_at((x, y)).r + surf.get_at((x, y)).g + surf.get_at((x, y)).b > 90
+    )
+    assert lit > 20
+
+
+def test_station_uses_native_canvas_field() -> None:
+    assert (station.VIEW_W, station.VIEW_H) == (S.WIDTH, S.HEIGHT) == (640, 360)
+    assert (station.VIEW_SCALE_X, station.VIEW_SCALE_Y) == (1.0, 1.0)
+    assert S.STATION_VIEW_W == S.WIDTH
+    assert (station.WORLD_W, station.WORLD_H) == (1068, 640)
+
+
+def test_station_art_sprites_draw_native_detail() -> None:
+    # Sprite drawing uses the native sprite pen, so the 34px Soyka sample is
+    # rendered at 5/3 scale (about 56px tall) with crisp primitive edges.
+    surf = pygame.Surface((120, 120), pygame.SRCALPHA)
+    surf.fill((0, 0, 0, 0))
+    station_art.draw_soyka(surf, 60, 80, "down", 0.0, False, 0.0, 0.0, 1.0)
+    opaque = [
+        (x, y)
+        for y in range(120)
+        for x in range(120)
+        if surf.get_at((x, y)).a > 40
+    ]
+    assert opaque
+    ys = [p[1] for p in opaque]
+    assert max(ys) - min(ys) >= 32
+
+
+def test_title_quality_settings_toggle(app) -> None:
+    scene = scenes.TitleScene(app)
+    app.scene = scene
+    assert "НАСТРОЙКИ" in scene.options
+    scene.settings_open = True
+    before = dict(app.quality)
+    scene.settings_index = 0
+    scene._toggle_setting(scene.setting_items[0][0])
+    assert app.quality["bloom"] != before["bloom"]
+    scene._toggle_setting(scene.setting_items[0][0])
+    assert app.quality["bloom"] == before["bloom"]
+    scan_before = app.scanlines_on
+    scene._toggle_setting("scanlines")
+    assert app.scanlines_on != scan_before
+    scene._toggle_setting("scanlines")
+    # Rendering still works with effects disabled.
+    app.quality.update({"bloom": False, "chroma": False, "grain": False})
+    surf = pygame.Surface((S.WIDTH, S.HEIGHT))
+    scene.draw(surf)
+    app._postprocess()
+    assert app.canvas.get_size() == (S.WIDTH, S.HEIGHT)
+
+
+def test_quality_disabled_does_not_crash_play(app) -> None:
+    scene = scenes.PlayScene(app, LEVEL_BY_INDEX[8])
+    shots.populate_play(scene, watch=8, aim_target=(556, 148))
+    app.scene = scene
+    app.quality.update({"bloom": False, "chroma": True, "grain": False})
+    scene.fx.chroma = 0.2
+    scene.draw(app.canvas)
+    app._postprocess()
+    assert app.canvas.get_size() == (S.WIDTH, S.HEIGHT)
+    app.quality.update({"bloom": True, "chroma": True, "grain": True})

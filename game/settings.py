@@ -13,15 +13,17 @@ TITLE = "ECHO-7: THE LAST LIGHT"
 # filtering, so every pixel stays crisp at any window size.
 DEFAULT_SCALE = 3
 
-# Logical viewport of the daytime station shifts.  The station world stays
-# 640x384 and its camera still follows Soyka through this 384x216 window; the
-# world layer is then scaled nearest-neighbour to the 640x360 canvas.  HUD,
-# briefings, repair overlays and mouse coordinates work in canvas space.
-STATION_VIEW_W = 384
-STATION_VIEW_H = 216
+# Daytime station shifts are authored natively in the 640x360 canvas space:
+# rooms, camera and props share one pixel grid, so there is no fractional
+# 384x216 -> 640x360 stretch.  The world is still larger than the camera
+# viewport and scrolls under the HUD.
+STATION_VIEW_W = 640
+STATION_VIEW_H = 360
 
-# Coordinate/speed factor from the former 384x216 night-watch playfield.
-WORLD_SCALE = WIDTH / STATION_VIEW_W
+# Coordinate/speed factor from the original 384x216 night-watch playfield.
+# Kept as a fixed 5/3 even though the station viewport is now native: night
+# meteor/dust speeds and world geometry constants depend on it.
+WORLD_SCALE = 5 / 3
 
 # --- Palette ---------------------------------------------------------------
 # Single source of truth: the ramps live in ``game.palette``.  These aliases
@@ -60,6 +62,14 @@ STEEL_DARK = P.STEEL[2]
 INK = (9, 11, 22)
 
 WHITE = (246, 250, 255)
+
+# High-contrast HUD text colours (WCAG contrast >= 7:1 on the dark HUD
+# plates, checked by tests/test_visual_acceptance.py).  Icons, bars and
+# world lighting keep using the deeper ramp stops above.
+HUD_MUTED = P.STEEL[5]
+HUD_MAGENTA = P.MAGENTA[5]
+HUD_RED = P.mix(P.RED[5], (255, 255, 255), 0.36)
+HUD_GREEN = P.GREEN[5]
 
 # --- Gameplay tuning -------------------------------------------------------
 PLAYER_SPEED = 333.0          # px / second

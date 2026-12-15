@@ -2,9 +2,9 @@
 
 The station world is pre-rendered once, so mood has to come from cheap
 per-frame layers: a colour grade, a darkness mask with light holes, animated
-glows, weather motes, lightning and danger edges.  Everything world-space stays in the
-logical 384x216 station viewport grid (scaled to the 640x360 canvas by the
-scene) and uses the existing palette.
+glows, weather motes, lightning and danger edges.  Everything world-space is
+drawn natively on the 640x360 canvas grid, matching the night watch.  Use the
+station's 1:1 viewport; no fractional upscale is involved.
 
 ``DayShiftScene`` owns the geometry and passes a list of light sources; this
 module only knows how to make them feel like light.
@@ -26,7 +26,7 @@ from .fx import Particle
 
 
 # day -> colour grade, ambient darkness and weather behaviour
-LAMP_RADIUS = 80
+LAMP_RADIUS = 124
 
 MOODS = {
     1: {
@@ -35,7 +35,7 @@ MOODS = {
         "dark": (84, 38),
         "accent": S.CYAN,
         "lightning": None,
-        "motes": 26,
+        "motes": 44,
     },
     2: {
         "tint": (255, 232, 204),
@@ -43,7 +43,7 @@ MOODS = {
         "dark": (50, 24),
         "accent": S.AMBER,
         "lightning": (13.0, 26.0),
-        "motes": 20,
+        "motes": 36,
     },
     3: {
         "tint": (255, 204, 210),
@@ -51,7 +51,7 @@ MOODS = {
         "dark": (86, 58),
         "accent": S.RED,
         "lightning": (4.0, 9.0),
-        "motes": 32,
+        "motes": 56,
     },
 }
 
@@ -220,8 +220,47 @@ class Atmosphere:
         self._draw_lights(surf, scene, cx, cy, lights)
         self._draw_windows(surf, cx, cy, windows)
         self._draw_weather(surf, cx, cy)
+        self._draw_steam(surf, scene, cx, cy, windows)
         self._draw_lightning(surf)
         self._draw_edges(surf)
+
+    def _draw_steam(self, surf, scene, cx: int, cy: int, windows) -> None:
+        """Rising vent steam and window condensation (P1-6 atmosphere)."""
+        wash = self.weather_layer
+        wash.fill((0, 0, 0, 0))
+        rooms = getattr(scene, "rooms", None) or {}
+        for idx, (rid, rect) in enumerate(rooms.items()):
+            inner = rect.inflate(-36, -36)
+            if inner.width < 120:
+                continue
+            for j, frac in enumerate((0.2, 0.72)):
+                vx = inner.x + int(inner.width * frac) - cx
+                vy = inner.y + 16 - cy
+                if vx < -30 or vx > VIEW_W + 30 or vy > VIEW_H + 30 or vy < -40:
+                    continue
+                for k in range(5):
+                    age = (self.t * 0.35 + idx * 0.17 + j * 0.31 + k * 0.2) % 1.0
+                    sx = vx + int(math.sin(self.t * 1.3 + k * 1.7 + idx) * (2 + age * 7))
+                    sy = vy - int(age * 34)
+                    a = int((1.0 - age) * (52 if self.day != 3 else 34))
+                    if a <= 2:
+                        continue
+                    col = S.STEEL_MID if self.day != 3 else S.STEEL_DARK
+                    if k % 2:
+                        pygame.draw.line(wash, (*col, a), (sx, sy), (sx + 2, sy - 2), 1)
+                    else:
+                        wash.fill((*col, a), (sx, sy, 2, 2))
+        # condensation droplets tracking down the cold bridge glass
+        for world in windows:
+            rect = pygame.Rect(int(world.x - cx), int(world.y - cy), world.w, world.h)
+            if not rect.colliderect(surf.get_rect()):
+                continue
+            for i in range(7):
+                dx = rect.x + 4 + int((i * 31) % max(1, rect.w - 8))
+                dy = rect.y + 2 + int((i * 13 + self.t * (7 + i % 3)) % max(1, rect.h - 4))
+                wash.fill((*S.CYAN_DIM, 90), (dx, dy, 1, 2))
+                wash.fill((*S.STAR, 130), (dx, dy, 1, 1))
+        surf.blit(wash, (0, 0))
 
     def _draw_windows(self, surf, cx: int, cy: int, windows) -> None:
         """Weather behind the bridge glass: calm stars, rain, then a storm."""
@@ -292,11 +331,11 @@ class Atmosphere:
             flicker = 0.35 if self.day == 3 and int(self.t * 5.0 + i * 3) % 29 == 0 else 1.0
             if self.day == 2:
                 flicker = 0.93 + 0.07 * math.sin(self.t * 2.4 + i * 0.9)
-            art.blit_glow(surf, x, y, min(64, radius), color, int(strength * flicker))
-            art.blit_glow(surf, x, y, max(10, radius // 3), color, int(strength * 2.4 * flicker))
+            art.blit_glow(surf, x, y, min(104, radius), color, int(strength * flicker))
+            art.blit_glow(surf, x, y, max(16, radius // 3), color, int(strength * 2.4 * flicker))
             if radius >= LAMP_RADIUS:
                 # warm reflection pool thrown down onto the deck plates
-                art.blit_glow(surf, x, y + 16, 18, color, int(strength * 0.55 * flicker))
+                art.blit_glow(surf, x, y + 26, 30, color, int(strength * 0.55 * flicker))
 
     def _draw_cones(self, surf, cx: int, cy: int, lights) -> None:
         """Soft ceiling cones so work lights have direction, not just halos."""
@@ -307,23 +346,23 @@ class Atmosphere:
             if radius < LAMP_RADIUS:
                 continue
             x, y = int(wx - cx), int(wy - cy)
-            if x < -40 or x > VIEW_W + 40 or y > VIEW_H + 10:
+            if x < -66 or x > VIEW_W + 66 or y > VIEW_H + 16:
                 continue
             flicker = 0.45 if self.day == 3 and int(self.t * 5.0 + wx) % 29 == 0 else 1.0
-            for pad_top, pad_bottom, alpha in ((0, 0, 8), (4, 9, 6), (8, 17, 4), (12, 24, 2)):
+            for pad_top, pad_bottom, alpha in ((0, 0, 8), (7, 14, 6), (13, 28, 4), (20, 40, 2)):
                 level = int(alpha * gain * flicker)
                 if level <= 0:
                     continue
                 points = [
-                    (x - 7 + pad_top, y),
-                    (x + 7 - pad_top, y),
-                    (x + 32 - pad_bottom, y + 150),
-                    (x - 32 + pad_bottom, y + 150),
+                    (x - 12 + pad_top, y),
+                    (x + 12 - pad_top, y),
+                    (x + 54 - pad_bottom, y + 250),
+                    (x - 54 + pad_bottom, y + 250),
                 ]
                 pygame.draw.polygon(overlay, (*color, level), points)
             # bright hot spot under the fixture plus a soft floor pool
-            pygame.draw.ellipse(overlay, (*color, int(14 * gain * flicker)), (x - 8, y - 2, 16, 5))
-            pygame.draw.ellipse(overlay, (*color, int(5 * gain * flicker)), (x - 24, y + 42, 48, 16))
+            pygame.draw.ellipse(overlay, (*color, int(14 * gain * flicker)), (x - 13, y - 3, 26, 8))
+            pygame.draw.ellipse(overlay, (*color, int(5 * gain * flicker)), (x - 40, y + 70, 80, 26))
         surf.blit(overlay, (0, 0))
 
     def _draw_weather(self, surf, cx: int, cy: int) -> None:

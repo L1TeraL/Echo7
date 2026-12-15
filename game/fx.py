@@ -219,6 +219,8 @@ class Fx:
         self.shake = ScreenShake()
         self.flash = 0.0
         self.flash_color = (255, 255, 255)
+        self.chroma = 0.0
+        self.impact_frame = 0.0
 
     # -- emitters ------------------------------------------------------
     def spark(self, x, y, color, count=6, speed=70.0, life=0.45, size=1, spread=math.tau, direction=0.0):
@@ -236,8 +238,46 @@ class Fx:
         self.spark(x, y, S.STEEL_DARK, count // 2, 55 * power, 0.9, 1)
         self.rings.append(Ring(x, y, 10 + 14 * power, 0.35 + 0.1 * power, color, 2))
         self.rings.append(Ring(x, y, 5 + 7 * power, 0.22, S.WHITE, 1))
+        self.debris(x, y, S.STEEL_MID if power < 1.5 else color, int(4 + 4 * power), 80 * power)
         self.shake.add(shake)
         self.flash = max(self.flash, 0.12 * power)
+        if power >= 0.8:
+            self.chroma = max(self.chroma, min(0.25, 0.09 * power))
+        self.impact_frame = max(self.impact_frame, 0.06)
+
+    def impact(self, x, y, color=S.WHITE, power=0.8, chroma=0.10):
+        """Short hit-confirm: white core flash, crisp ring and shrapnel.
+
+        Also arms the brief RGB-split pulse in the app post-process so heavy
+        hits get a one-to-three frame chromatic aberration kick.
+        """
+        self.spark(x, y, S.WHITE, 4 + int(3 * power), 90 * power, 0.16, 1)
+        self.spark(x, y, color, 5 + int(3 * power), 120 * power, 0.3, 1)
+        self.rings.append(Ring(x, y, 8 + 10 * power, 0.18, S.WHITE, 1))
+        self.rings.append(Ring(x, y, 5 + 6 * power, 0.26, color, 1))
+        self.debris(x, y, color, 3 + int(2 * power), 65 * power)
+        self.chroma = max(self.chroma, chroma)
+        self.impact_frame = max(self.impact_frame, 0.045)
+        self.flash = max(self.flash, 0.05 * power)
+        self.flash_color = color
+
+    def debris(self, x, y, color=S.STEEL_MID, count=6, speed=70.0):
+        """Tumbling metal shards thrown outward by a kill or impact."""
+        for _ in range(count):
+            a = random.uniform(0, math.tau)
+            sp = random.uniform(speed * 0.35, speed)
+            life = random.uniform(0.35, 0.9)
+            self.particles.append(
+                Particle(x, y, math.cos(a) * sp, math.sin(a) * sp, life,
+                         color if random.random() < 0.7 else S.STEEL_DARK,
+                         2 if random.random() < 0.45 else 1, drag=1.6, gravity=45.0)
+            )
+
+    def muzzle(self, x, y, color=S.CYAN, dx=0.0, dy=-1.0):
+        """A compact directional flash at the gun port."""
+        self.spark(x, y, S.WHITE, 2, 46, 0.09, 1, spread=0.7, direction=math.atan2(dy, dx))
+        self.rings.append(Ring(x, y, 6, 0.10, color, 1))
+        self.impact_frame = max(self.impact_frame, 0.035)
 
     def smoke(self, x, y, count=2, color=S.STEEL_DARK, speed=14.0, life=0.8):
         for _ in range(count):
@@ -274,6 +314,8 @@ class Fx:
         self.floaters = [f for f in self.floaters if f.update(dt)]
         self.shake.update(dt)
         self.flash = max(0.0, self.flash - dt * 2.4)
+        self.chroma = max(0.0, self.chroma - dt * 1.1)
+        self.impact_frame = max(0.0, self.impact_frame - dt)
         if len(self.particles) > 900:
             del self.particles[: len(self.particles) - 900]
 

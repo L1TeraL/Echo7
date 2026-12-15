@@ -73,8 +73,8 @@ RAMPS: dict[str, tuple[Color, ...]] = {
 SKY_TOP: Color = (6, 8, 20)
 SKY_MID: Color = (12, 16, 38)
 SKY_BOTTOM: Color = (5, 6, 12)
-NEBULA_TEAL: Color = (22, 155, 145)
-NEBULA_VIOLET: Color = (135, 46, 163)
+NEBULA_TEAL: Color = (22, 149, 140)
+NEBULA_VIOLET: Color = (130, 44, 157)
 NEBULA_WARM: Color = (160, 72, 28)
 DUST: Color = (2, 3, 8)
 

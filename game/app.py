@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import random
 
 import pygame
 
@@ -200,6 +201,10 @@ class App:
         self.scanlines: pygame.Surface | None = None
         self._scan_size = (0, 0)
         self.scanlines_on = False
+        # Quality settings exposed from the title menu (P2).
+        self.quality = {"bloom": True, "chroma": True, "grain": True}
+        self._grain_big = None
+        self._grain_t = 0
         self.scene = scenes.TitleScene(self)
         self.scene.on_enter()
 
@@ -429,12 +434,59 @@ class App:
         # Tone first, then bloom: the shadow crush runs before the threshold
         # pass, so the glow is added on top of the darkened frame instead of
         # being clipped by it.  Deep blacks stay black, highlights stay hot.
+        settings = getattr(self, "quality", {})
         self.canvas.blit(self.grade, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
         punch = int(getattr(self.scene, "punch", 0))
         if punch > 0:
             self.canvas.fill((punch, punch, punch), special_flags=pygame.BLEND_RGB_SUB)
-        self._apply_bloom()
+        if settings.get("bloom", True):
+            self._apply_bloom()
+        if settings.get("chroma", True):
+            self._apply_chroma()
+        if settings.get("grain", True):
+            self._apply_grain()
         self.canvas.blit(self.vignette, (0, 0))
+
+    def _apply_chroma(self) -> None:
+        """Short RGB-split pulse on heavy impacts (P2 chromatic aberration)."""
+        fx = getattr(self.scene, "fx", None)
+        amount = float(getattr(fx, "chroma", 0.0)) if fx is not None else 0.0
+        if amount <= 0.02:
+            return
+        dx = 2 if amount > 0.14 else 1
+        canvas = self.canvas
+        red = canvas.copy()
+        red.fill((255, 0, 0), special_flags=pygame.BLEND_RGB_MULT)
+        green = canvas.copy()
+        green.fill((0, 255, 0), special_flags=pygame.BLEND_RGB_MULT)
+        blue = canvas.copy()
+        blue.fill((0, 0, 255), special_flags=pygame.BLEND_RGB_MULT)
+        canvas.fill((0, 0, 0))
+        canvas.blit(red, (dx, 0))
+        canvas.blit(green, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+        canvas.blit(blue, (-dx, 0), special_flags=pygame.BLEND_RGB_ADD)
+
+    def _apply_grain(self) -> None:
+        """Very light scrolling film grain (one tiled additive blit)."""
+        if self._grain_big is None:
+            rng = random.Random(1411)
+            tile = pygame.Surface((16, 16))
+            tile.fill((0, 0, 0))
+            for _ in range(46):
+                x, y = rng.randrange(16), rng.randrange(16)
+                v = rng.choice((3, 4, 5, 6))
+                tile.set_at((x, y), (v, v, v))
+            self._grain_big = pygame.Surface((S.WIDTH + 16, S.HEIGHT + 16))
+            self._grain_big.fill((0, 0, 0))
+            for gy in range(0, S.HEIGHT + 16, 16):
+                for gx in range(0, S.WIDTH + 16, 16):
+                    self._grain_big.blit(tile, (gx, gy))
+        self._grain_t = (self._grain_t + 1) % 16
+        self.canvas.blit(
+            self._grain_big, (0, 0),
+            (self._grain_t, (self._grain_t * 3) % 16, S.WIDTH, S.HEIGHT),
+            special_flags=pygame.BLEND_RGB_ADD,
+        )
 
     def _apply_bloom(self) -> None:
         """Threshold bloom: only pixels brighter than the cutoff glow.

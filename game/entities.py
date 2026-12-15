@@ -96,6 +96,8 @@ class Player:
         self.nose_tilt = 0.0
         self.last_horizontal = 1.0
         self.engine_t = 0.0
+        self.afterimages: list[tuple[float, float, float, float, float]] = []
+        self.after_t = 0.0
 
     # -- verbs ---------------------------------------------------------
     def hit(self, amount: int) -> bool:
@@ -192,11 +194,21 @@ class Player:
             self.nose_tilt += diff * min(1.0, dt * 12.0)
             self.nose_tilt = max(-limit, min(limit, self.nose_tilt))
 
-        # engine trail
+        # engine trail + afterimage ghosts
         self.engine_t += dt
         if self.engine_t > 0.035:
             self.engine_t = 0.0
-            ctx.fx.trail(self.pos.x, self.pos.y + 8, S.AMBER_DIM, 1, 3, 0.22)
+            ctx.fx.trail(self.pos.x, self.pos.y + 12, S.AMBER_DIM, 1, 4, 0.22)
+            ctx.fx.trail(self.pos.x, self.pos.y + 12, S.CYAN_DIM, 1, 2, 0.14)
+        self.afterimages = [
+            (gx, gy, gt, gl - dt, gln) for gx, gy, gt, gl, gln in self.afterimages if gl - dt > 0
+        ]
+        self.after_t += dt
+        if self.after_t > 0.035 and (self.dash_t > 0 or self.vel.length_squared() > 900):
+            self.after_t = 0.0
+            self.afterimages.append((self.pos.x, self.pos.y, math.degrees(self.nose_tilt), 0.26, self.lean))
+            if len(self.afterimages) > 5:
+                self.afterimages.pop(0)
 
         # shooting
         if keys.get("fire") and self.fire_t <= 0:
@@ -213,6 +225,7 @@ class Player:
             x, y = self.pos.x, self.pos.y - 8
         else:
             x, y = self.pos.x + aim.x * 9, self.pos.y + aim.y * 9
+        ctx.fx.muzzle(x, y, S.CYAN, aim.x, aim.y)
         if self.triple_t > 0:
             directions = (aim.rotate(-11), aim, aim.rotate(11))
         else:
@@ -232,14 +245,23 @@ class Player:
             return
         x, y = int(self.pos.x), int(self.pos.y)
         tilt = math.degrees(self.nose_tilt)
+        # Engine afterimages: short fading cyan-wing ghosts trail every move
+        # and become a tight streak during a dash.
+        for fx, fy, ftilt, flife, flean in self.afterimages:
+            fade = max(0.0, flife / 0.26)
+            ghost = art.ship(int(flean), ftilt).copy()
+            ghost.fill((*S.CYAN, int(120 * fade)), special_flags=pygame.BLEND_RGBA_MULT)
+            ghost.set_alpha(int(120 * fade))
+            surf.blit(ghost, (int(fx) - ghost.get_width() // 2, int(fy) - ghost.get_height() // 2))
         if self.dash_t > 0:
             for i in range(1, 4):
                 ghost = art.ship(self.lean, tilt).copy()
-                ghost.set_alpha(70 - i * 16)
-                surf.blit(ghost, (x - ghost.get_width() // 2 - int(self.dash_dir.x * i * 7),
-                                  y - ghost.get_height() // 2 - int(self.dash_dir.y * i * 7)))
+                ghost.fill((*S.CYAN, 150), special_flags=pygame.BLEND_RGBA_MULT)
+                ghost.set_alpha(96 - i * 20)
+                surf.blit(ghost, (x - ghost.get_width() // 2 - int(self.dash_dir.x * i * 10),
+                                  y - ghost.get_height() // 2 - int(self.dash_dir.y * i * 10)))
         thrust = 1.0 if self.vel.length_squared() > 0 else 0.55
-        art.draw_engine(surf, x, y + 11, self.t, thrust)
+        art.draw_engine(surf, x, y + 14, self.t, thrust)
         art.draw_ship_hit(surf, (x, y), self.lean, self.hit_flash, tilt)
         if self.shield > 0:
             art.draw_shield(surf, (x, y), self.t, self.shield)
@@ -374,7 +396,8 @@ class Seeker(Enemy):
             self.alive = False
 
     def draw(self, surf):
-        art.draw_seeker(surf, self.pos.x, self.pos.y, self.t, self.flash)
+        art.draw_seeker(surf, self.pos.x, self.pos.y, self.t, self.flash,
+                        warn=self.age < 0.35)
 
 
 class Herald(Enemy):
@@ -427,7 +450,8 @@ class Herald(Enemy):
         ctx.sfx("enemy_shoot")
 
     def draw(self, surf):
-        art.draw_herald(surf, self.pos.x, self.pos.y, self.t, self.flash)
+        art.draw_herald(surf, self.pos.x, self.pos.y, self.t, self.flash,
+                        warn=self.fire_t < 0.34 and not self.leaving)
 
 
 class Ram(Enemy):
@@ -476,6 +500,20 @@ class Ram(Enemy):
                 self.alive = False
 
     def draw(self, surf):
+        if self.windup > 0:
+            # Aim line and contracting reticle telegraph the dive path.
+            tx, ty = self.target
+            dx, dy = tx - self.pos.x, ty - self.pos.y
+            dist = max(1.0, math.hypot(dx, dy))
+            ux, uy = dx / dist, dy / dist
+            for i in range(0, int(min(dist, 420)), 18):
+                if (i // 18) % 2 == 0:
+                    pygame.draw.line(surf, S.RED, (self.pos.x + ux * i, self.pos.y + uy * i),
+                                     (self.pos.x + ux * (i + 10), self.pos.y + uy * (i + 10)), 1)
+            r = 11 + int((self.t * 20) % 4)
+            pygame.draw.circle(surf, S.RED, (int(tx), int(ty)), r, 1)
+            pygame.draw.line(surf, S.AMBER_HOT, (int(tx) - 4, int(ty)), (int(tx) + 4, int(ty)), 1)
+            pygame.draw.line(surf, S.AMBER_HOT, (int(tx), int(ty) - 4), (int(tx), int(ty) + 4), 1)
         art.draw_ram(surf, self.pos.x, self.pos.y, self.t, self.windup)
 
 

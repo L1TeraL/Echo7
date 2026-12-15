@@ -34,6 +34,11 @@ def prepare_app() -> app_mod.App:
 
 def save(app, out, name, scale=3):
     path = os.path.join(out, name)
+    # Transient RGB-split pulses are a live-play effect; screenshots are taken
+    # in a steady frame so HUD text and sprites stay clean.
+    fx = getattr(app.scene, "fx", None)
+    if fx is not None:
+        fx.chroma = 0.0
     app.scene.draw(app.canvas)
     app._postprocess()
     big = pygame.transform.scale(app.canvas, (S.WIDTH * scale, S.HEIGHT * scale))
@@ -56,6 +61,16 @@ def shot_help(app, out):
     app.scene.help_open = True
     app.scene.t = 1.0
     save(app, out, "help.png")
+
+
+def shot_title_settings(app, out):
+    scene = scenes.TitleScene(app)
+    app.scene = scene
+    scene.on_enter()
+    scene.settings_open = True
+    scene.settings_index = 1
+    scene.t = 1.0
+    save(app, out, "settings.png")
 
 
 def shot_dialogue(app, out):
@@ -201,6 +216,10 @@ def populate_play(scene, watch=2, boss=None, frame_time=8.0, aim_target=None):
     scene.fx.explosion(360, 132, S.AMBER, 1.2, 0.35)
     scene.fx.spark(300, 164, S.CYAN, 8, 60, 0.4, 1)
     scene.fx.floater(424, 150, "+135", S.AMBER, 0.9, 1)
+    # Screenshots capture a calm steady frame: no transient chromatic pulse
+    # and the HUD score odometer already settled on the real value.
+    scene.fx.chroma = 0.0
+    scene.score_shown = float(scene.score)
     scene.fx.shake.add(0.28)
     scene.t = frame_time
 
@@ -246,7 +265,7 @@ def shot_station(app, out):
     panels[0].done = True
     panels[0].progress = panels[0].need
     panels[1].progress = 0.9
-    scene.player.pos.update(160, 116)
+    scene.player.pos.update(267, 193)
     for _ in range(40):
         scene.update(1 / 60)
     scene.radio_line = ("ПАНЕЛИ ПОД ПЕПЛОМ. НАЖМИ E ДЛЯ БЛИЖНЕГО РЕМОНТА.", "sova")
@@ -331,7 +350,7 @@ def shot_station_day2(app, out):
     sockets = [t for t in scene.tasks if t.kind == "socket"]
     sockets[0].done = sockets[0].filled = True
     sockets[1].done = sockets[1].filled = True
-    scene.player.pos.update(480, 90)
+    scene.player.pos.update(800, 150)
     scene.visited.update({"a", "b", "c", "d"})
     scene.current_room = "c"
     for _ in range(30):
@@ -350,7 +369,7 @@ def shot_station_day3(app, out):
     scene.has_kit = True
     breaches = [t for t in scene.tasks if t.kind == "breach"]
     breaches[0].done = breaches[0].progress = breaches[0].need
-    scene.player.pos.update(150, 140)
+    scene.player.pos.update(250, 233)
     scene.current_room = "a"
     scene.visited.update({"a"})
     for _ in range(40):
@@ -364,7 +383,7 @@ def shot_station_day3(app, out):
 def shot_station_storm(app, out):
     scene = station.DayShiftScene(app, 3, 12, briefing=False)
     app.scene = scene
-    scene.player.pos.update(480, 300)
+    scene.player.pos.update(800, 500)
     scene.current_room = "d"
     scene.visited.update({"d"})
     for _ in range(30):
@@ -386,7 +405,7 @@ def shot_station_choice(app, out):
         task.progress = task.need
     scene.state = "choice"
     scene.choice_index = 1
-    scene.player.pos.update(480, 300)
+    scene.player.pos.update(800, 500)
     scene.visited.update({"a", "d"})
     scene.current_room = "d"
     scene.t = 2.0
@@ -464,6 +483,7 @@ def main() -> None:
     app = prepare_app()
     shot_title(app, out)
     shot_help(app, out)
+    shot_title_settings(app, out)
     shot_dialogue(app, out)
     shot_cutscene(app, out)
     shot_cutscene_stage(app, out, "cutscene_archive.png", "archive", "АРХИВ ПАМЯТИ", "ЭХО-7", 2)

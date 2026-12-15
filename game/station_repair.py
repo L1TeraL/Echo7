@@ -591,9 +591,25 @@ class FocusRepair:
         )
 
     def _draw_weld(self, surf: pygame.Surface, area: pygame.Rect) -> None:
+        # Warm lit steel workbench: the close-up is part of the amber-lit
+        # station, not a black void.  Lamp glow + heated plate texture give the
+        # seam real contrast and saturation.
+        surf.fill((54, 30, 12), area)
+        art.blit_glow(surf, area.centerx, area.centery, 210, S.AMBER, 48 + int(14 * self.heat / 100.0))
+        art.blit_glow(surf, area.centerx, area.centery - 8, 104, S.AMBER_HOT, 34)
+        for gx in range(area.x, area.right, 28):
+            pygame.draw.line(surf, (96, 52, 18), (gx, area.y), (gx, area.bottom), 1)
+        for gy in range(area.y, area.bottom, 28):
+            pygame.draw.line(surf, (78, 42, 16), (area.x, gy), (area.right, gy), 1)
+        # hot plate seams and rivets around the fracture
+        for x in range(area.x + 12, area.right - 8, 42):
+            surf.fill((140, 76, 24), (x, area.y + 8, 16, 2))
+            surf.fill((140, 76, 24), (x, area.bottom - 10, 16, 2))
+            surf.fill(S.STEEL_MID, (x + 4, area.y + 5, 2, 2))
+            surf.fill(S.STEEL_MID, (x + 4, area.bottom - 7, 2, 2))
         for i in range(0, area.w, 9):
             pygame.draw.line(
-                surf, S.DEEP,
+                surf, (40, 24, 10),
                 (area.x + i, area.y), (area.x + i - 18, area.bottom), 1,
             )
         for i in range(len(self.points) - 1):
@@ -603,27 +619,38 @@ class FocusRepair:
             b = (int(area.x + bx), int(area.y + by))
             value = self.values[i]
             if value <= 0:
-                pygame.draw.line(surf, S.INK, a, b, 5)
+                pygame.draw.line(surf, S.INK, a, b, 7)
                 pygame.draw.line(surf, S.RED_DIM, a, b, 2)
                 mx, my = (a[0] + b[0]) // 2, (a[1] + b[1]) // 2
+                art.blit_glow(surf, mx, my, 10, S.RED, 34)
                 pygame.draw.line(surf, S.RED, (mx - 2, my - 2), (mx + 2, my + 2), 1)
             else:
-                color = _mix(S.RED_DIM, S.AMBER_HOT, value)
-                pygame.draw.line(surf, S.INK, a, b, 4)
-                pygame.draw.line(surf, color, a, b, 2)
+                mx, my = (a[0] + b[0]) // 2, (a[1] + b[1]) // 2
+                color = _mix(S.RED, S.AMBER_HOT, value)
+                art.blit_glow(surf, mx, my, 12 + int(16 * value), S.AMBER, int(30 + 80 * value))
+                pygame.draw.line(surf, S.INK, a, b, 7)
+                pygame.draw.line(surf, color, a, b, 3)
                 if value > 0.25:
-                    mx, my = (a[0] + b[0]) // 2, (a[1] + b[1]) // 2
-                    art.blit_glow(surf, mx, my, 4 + int(6 * value), S.AMBER, int(24 + 46 * value))
+                    pygame.draw.line(surf, S.WHITE, a, b, 1)
 
         px, py = int(area.x + self.cursor.x), int(area.y + self.cursor.y)
         torch_color = S.RED if self.overheated else S.AMBER_HOT
-        art.blit_glow(surf, px, py, 12, torch_color, 70)
+        if self.welding:
+            art.blit_glow(surf, px, py, 34, S.AMBER, 70)
+            art.blit_glow(surf, px, py, 18, S.WHITE, 70)
+            # radial welding sparks
+            for i in range(10):
+                ang = i * math.tau / 10 + self.t * 7.0
+                dist = 8 + int((self.t * 60 + i * 5) % 22)
+                surf.fill(S.AMBER_HOT if i % 2 else S.WHITE,
+                          (px + int(math.cos(ang) * dist), py + int(math.sin(ang) * dist), 2, 2))
+        art.blit_glow(surf, px, py, 16, torch_color, 80)
         pygame.draw.circle(surf, S.INK, (px, py), 5)
         pygame.draw.circle(surf, S.AMBER if not self.overheated else S.RED, (px, py), 3)
         if self.welding:
-            pygame.draw.line(surf, S.WHITE, (px, py), (px + 6, py - 3), 1)
-            pygame.draw.line(surf, S.WHITE, (px, py), (px + 3, py + 6), 1)
-        pygame.draw.circle(surf, torch_color, (px, py), 8, 1)
+            pygame.draw.line(surf, S.WHITE, (px, py), (px + 8, py - 4), 2)
+            pygame.draw.line(surf, S.WHITE, (px, py), (px + 4, py + 8), 2)
+        pygame.draw.circle(surf, torch_color, (px, py), 9, 1)
 
     def _draw_panel(self, surf: pygame.Surface, area: pygame.Rect) -> None:
         cell_w = area.w / 4

@@ -94,101 +94,177 @@ def star_sprite(color=S.STAR) -> pygame.Surface:
 # 25x24 twin-engine interceptor.  Each row stores its left 12 pixels plus the
 # centre pixel and is mirrored, giving a crisp arrowhead silhouette with swept
 # wings, a cyan canopy and two separated engine pods.
-_SHIP_HALF = [
-    ("............", "w"),
-    ("...........l", "w"),
-    ("...........l", "l"),
-    ("..........lm", "l"),
-    ("..........lm", "C"),
-    (".........lmc", "C"),
-    (".........lms", "c"),
-    ("........lmss", "S"),
-    (".......lmssS", "S"),
-    ("......lmssSS", "S"),
-    ("....lmmsSSSS", "S"),
-    ("...lmssSSSSS", "S"),
-    ("..lmsssSSSSS", "S"),
-    (".kmssassSSSS", "S"),
-    ("kmmssssSSSSS", "S"),
-    (".kmmssddsSSS", "S"),
-    ("..kmssddsSSS", "S"),
-    ("...kmmdd#sSS", "s"),
-    ("....kkmdd#sS", "s"),
-    (".....kkmdd#.", "."),
-    ("......kkmd#.", "."),
-    (".......kk#e.", "."),
-    ("........k#e.", "."),
-    (".........kk.", "."),
-]
-_SHIP_ROWS = [left + mid + left[::-1] for left, mid in _SHIP_HALF]
-_SHIP_W = len(_SHIP_ROWS[0])
-_SHIP_H = len(_SHIP_ROWS)
+_SHIP_W = 33
+_SHIP_H = 32
+_SHIP_HALF = []  # kept for backwards compatibility; the hull is drawn procedurally below.
+
 _SHIP_PALETTE = {
-    "l": (174, 190, 222),
-    "S": (110, 128, 164),
-    "s": (78, 94, 128),
-    "m": (50, 60, 90),
-    "d": (30, 38, 64),
-    "k": (9, 11, 22),
-    "#": (9, 11, 22),
-    "c": (64, 160, 188),
-    "C": (122, 240, 255),
-    "a": S.AMBER,
-    "e": S.AMBER_DIM,
-    "w": S.WHITE,
+    "light": P.STEEL[5],
+    "hi": P.STEEL[4],
+    "mid": P.STEEL[3],
+    "low": P.STEEL[2],
+    "dark": P.STEEL[1],
+    "ink": P.STEEL[0],
+    "glass": P.CYAN[2],
+    "glass_hi": P.CYAN[3],
+    "glass_hot": P.CYAN[4],
+    "amber": P.AMBER[4],
+    "amber_hot": P.AMBER[5],
+    "red": P.RED[4],
 }
+
+
+def _mirror_x(pts, w: int = _SHIP_W):
+    return [(w - 1 - x, y) for x, y in pts]
+
+
+def _draw_outline(surf: pygame.Surface, color, pad: int = 2) -> None:
+    """Crisp 1px ink outline around an opaque silhouette (no anti-aliasing)."""
+    w, h = surf.get_size()
+    edge: list[tuple[int, int]] = []
+    for y in range(h):
+        for x in range(w):
+            if surf.get_at((x, y)).a < 40:
+                continue
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                nx, ny = x + dx, y + dy
+                if 0 <= nx < w and 0 <= ny < h and surf.get_at((nx, ny)).a < 40:
+                    edge.append((x, y))
+                    break
+    for x, y in edge:
+        surf.set_at((x, y), color)
 
 
 @lru_cache(maxsize=4)
 def _ship_base(lean: int = 0) -> pygame.Surface:
+    """Native 37x36 hero interceptor: 33x32 hull plus a 2px outline pad.
+
+    Layered pixel art drawn with polygons and explicit pixel passes: swept
+    delta wings, twin engine pods with hot nozzles, a glass canopy with a
+    highlight, armour seams, amber squadron stripes, nav lights, rivets,
+    scuffs and a cool rim light on the upper-left silhouette.
+    """
     lean = max(-1, min(1, int(lean)))
     pad = 2
-    surf = _new(_SHIP_W + pad * 2, _SHIP_H + pad * 2)
-    for y, row in enumerate(_SHIP_ROWS):
-        if lean and y < 13:
-            shift = int(round(lean * (13 - y) / 13.0 * 2.0))
-        else:
-            shift = 0
-        for x, ch in enumerate(row):
-            col = _SHIP_PALETTE.get(ch)
-            if col is None:
-                continue
-            surf.set_at((pad + x + shift, pad + y), col)
-    # wing tip navigation lights: red to port, amber to starboard
-    surf.set_at((pad, pad + 14), S.RED)
-    surf.set_at((pad + _SHIP_W - 1, pad + 14), S.AMBER)
-    # hot nozzle pixels just above the plasma jets
-    for x in (10, 14):
-        surf.set_at((pad + x, pad + 22), S.AMBER_HOT)
+    w, h = _SHIP_W, _SHIP_H
+    surf = _new(w + pad * 2, h + pad * 2)
 
-    # Hull panelling: a darker centre spine, wing seams and a framed canopy.
-    # Only opaque hull pixels are repainted, so the silhouette stays intact.
-    def paint(hx: int, hy: int, color) -> None:
-        if 0 <= hx < _SHIP_W and 0 <= hy < _SHIP_H and surf.get_at((pad + hx, pad + hy)).a >= 40:
-            surf.set_at((pad + hx, pad + hy), color)
+    def draw_poly(color, pts, width=0):
+        pygame.draw.polygon(surf, color, [(x + pad, y + pad) for x, y in pts], width)
 
-    for y in range(7, 19):
-        paint(12, y, (66, 80, 110))
-    for x in range(7, 11):
-        paint(x, 14, (44, 54, 82))
-        paint(x, 16, (44, 54, 82))
-    for x in range(15, 19):
-        paint(x, 14, (44, 54, 82))
-        paint(x, 16, (44, 54, 82))
-    for x in (10, 14):
-        paint(x, 5, (18, 36, 52))
-        paint(x, 6, (18, 36, 52))
-    for x in (11, 12, 13):
-        paint(x, 7, (46, 128, 156))
-    paint(12, 8, (36, 104, 130))
-    paint(11, 9, (24, 60, 82))
-    paint(13, 9, (24, 60, 82))
+    def draw_line(color, a, b, width=1):
+        pygame.draw.line(surf, color, (a[0] + pad, a[1] + pad), (b[0] + pad, b[1] + pad), width)
 
-    # Directional rim light on the upper-left silhouette.  Steel/cyan pixels
-    # get a cool highlight; navigation lights are left untouched.
-    w, h = surf.get_size()
-    for y in range(1, h):
-        for x in range(1, w):
+    # -- swept delta wings (dark under-layer + main plates) ----------------
+    for side in (0, 1):
+        m = (lambda pts: _mirror_x(pts)) if side else (lambda pts: pts)
+        # wing root shadow layer
+        draw_poly(P.STEEL[1], m([(11, 11), (4, 21), (7, 26), (12, 23), (15, 20)]))
+        # main wing plate
+        draw_poly(P.STEEL[3], m([(12, 13), (2, 24), (3, 28), (9, 29), (14, 25), (16, 21)]))
+        # inner wing highlight panel
+        draw_poly(P.STEEL[4], m([(12, 15), (6, 23), (7, 25), (12, 23), (15, 20)]))
+        # wing tip fin
+        draw_poly(P.STEEL[2], m([(3, 26), (1, 30), (6, 30), (9, 28)]))
+        # leading edge highlight
+        draw_line(P.STEEL[5], m([(12, 13)])[0], m([(2, 24)])[0])
+        # panel seams
+        draw_line(P.STEEL[1], m([(11, 17)])[0], m([(4, 25)])[0])
+        draw_line(P.STEEL[1], m([(10, 23)])[0], m([(13, 22)])[0])
+        # amber squadron stripes
+        draw_line(P.AMBER[4], m([(7, 26)])[0], m([(10, 25)])[0], 1)
+        mm = m([(8, 24)])[0]
+        surf.set_at((mm[0] + pad, mm[1] + pad), P.AMBER[5])
+
+    # -- twin engine pods ---------------------------------------------------
+    for side in (0, 1):
+        m = (lambda pts: _mirror_x(pts)) if side else (lambda pts: pts)
+        pod = m([(10, 22), (15, 22), (15, 30), (12, 30), (10, 28)])
+        draw_poly(P.STEEL[1], pod)
+        xs = [p[0] for p in pod]
+        ys = [p[1] for p in pod]
+        x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+        pygame.draw.rect(surf, P.STEEL[2], (x0 + pad + 1, y0 + pad + 1, x1 - x0, y1 - y0 - 1))
+        pygame.draw.line(surf, P.STEEL[4], (x0 + pad + 1, y0 + pad + 1), (x1 - 1 + pad, y0 + pad + 1))
+        pygame.draw.rect(surf, S.INK, (x0 + pad + 2, y1 - 3 + pad, x1 - x0 - 2, 3))
+        nozzle_x = (x0 + x1) // 2 + pad
+        surf.fill(P.AMBER[4], (nozzle_x - 1, y1 - 2 + pad, 3, 2))
+        surf.fill(S.AMBER_HOT, (nozzle_x, y1 - 2 + pad, 1, 2))
+        # intake vent
+        vx = (x0 + x1) // 2 - 1 + pad
+        surf.fill(P.STEEL[1], (vx, y0 + 2 + pad, 3, 2))
+
+    # -- fuselage -----------------------------------------------------------
+    body = [(16, 1), (20, 7), (22, 14), (21, 22), (19, 28), (17, 31), (14, 31), (12, 28), (10, 22), (9, 14), (11, 7)]
+    draw_poly(P.STEEL[3], body)
+    # lit left face / shaded right face (key light upper-left)
+    draw_poly(P.STEEL[4], [(16, 2), (19, 8), (20, 14), (19, 22), (17, 28), (16, 30), (14, 26), (12, 18), (12, 10), (14, 5)])
+    draw_poly(P.STEEL[2], [(17, 7), (20, 10), (21, 16), (20, 23), (18, 29), (16, 30), (18, 21), (18, 13)])
+    # central spine and nose highlight
+    draw_line(P.STEEL[2], (16, 4), (16, 27))
+    draw_line(P.STEEL[5], (15, 3), (15, 7))
+    surf.fill(S.WHITE, (16 - 1 + pad, 3 + pad, 2, 2))
+    # armour seams
+    for yy, hw in ((13, 4), (20, 5), (26, 4)):
+        draw_line(P.STEEL[1], (16 - hw, yy), (16 + hw, yy))
+    draw_line(P.STEEL[4], (16 - 4, 14), (16 + 4, 14))
+    # amber tactical stripe across the nose flank
+    draw_line(P.AMBER[4], (14, 10), (14, 12))
+    draw_line(P.AMBER[4], (18, 10), (18, 12))
+    # wing root amber chevrons
+    draw_line(P.AMBER[4], (12, 19), (10, 21))
+    draw_line(P.AMBER[4], (20, 19), (22, 21))
+
+    # -- glass canopy -------------------------------------------------------
+    glass = [(16, 8), (19, 11), (19, 16), (16, 20), (13, 16), (13, 11)]
+    draw_poly(P.CYAN[1], glass)
+    draw_poly(P.CYAN[2], [(16, 9), (18, 12), (18, 16), (16, 18), (14, 16), (14, 12)])
+    draw_poly(P.CYAN[3], [(16, 10), (17, 13), (17, 15), (16, 16), (15, 15), (15, 13)])
+    draw_poly(P.CYAN[4], [(15, 11), (16, 11), (16, 12), (15, 12)])
+    draw_line(S.WHITE, (15, 11), (16, 11))
+    # canopy frame
+    draw_line(P.STEEL[1], (13, 16), (16, 20))
+    draw_line(P.STEEL[1], (19, 16), (16, 20))
+    draw_line(P.STEEL[4], (16, 8), (16, 10))
+
+    # -- rivets, scuffs and wear (deterministic) ----------------------------
+    rng = random.Random(707)
+    wear_dark = (P.STEEL[1], P.STEEL[2])
+    wear_light = (P.STEEL[4], P.STEEL[5])
+    scuffs = 0
+    for _ in range(90):
+        if scuffs >= 12:
+            break
+        x = rng.randrange(pad + 2, pad + w - 2)
+        y = rng.randrange(pad + 4, pad + h - 3)
+        px = surf.get_at((x, y))
+        if px.a < 40 or (px.r, px.g, px.b) in (S.INK,):
+            continue
+        # only scuff steel hull, never the glass, lights or stripes
+        if px.b < px.r * 1.1:
+            continue
+        col = rng.choice(wear_dark if rng.random() < 0.6 else wear_light)
+        surf.set_at((x, y), col)
+        scuffs += 1
+    for rx, ry in ((13, 24), (19, 24), (14, 28), (18, 28), (12, 16), (20, 16)):
+        surf.set_at((rx + pad, ry + pad), P.STEEL[5])
+
+    # -- navigation lights: red to port (left), amber/green to starboard --
+    surf.fill(P.RED[4], (1 + pad, 27 + pad, 2, 2))
+    surf.fill(S.WHITE, (1 + pad, 27 + pad, 1, 1))
+    surf.fill(P.AMBER[4], (w - 3 + pad, 27 + pad, 2, 2))
+    surf.fill(S.WHITE, (w - 2 + pad, 27 + pad, 1, 1))
+    # bright wing tip pixels
+    surf.set_at((2 + pad, 25 + pad), P.RED[4])
+    surf.set_at((w - 3 + pad, 25 + pad), S.AMBER_HOT)
+
+    # -- crisp ink outline around the whole silhouette ----------------------
+    _draw_outline(surf, S.INK)
+
+    # -- directional rim light on the upper-left silhouette -----------------
+    pw, ph = surf.get_size()
+    for y in range(1, ph):
+        for x in range(1, pw):
             pixel = surf.get_at((x, y))
             if pixel.a < 40:
                 continue
@@ -196,11 +272,30 @@ def _ship_base(lean: int = 0) -> pygame.Surface:
             up = surf.get_at((x, y - 1))
             if left.a >= 40 and up.a >= 40:
                 continue
+            if (pixel.r, pixel.g, pixel.b) == S.INK:
+                continue
             if pixel.b < pixel.r * 1.02:
                 continue
             if pixel.r + pixel.g + pixel.b > 560:
                 continue
             surf.set_at((x, y), P.mix((pixel.r, pixel.g, pixel.b), (198, 228, 252), 0.42))
+
+    # -- banking lean: shift the nose rows sideways -------------------------
+    if lean:
+        banked = _new(pw, ph)
+        for y in range(ph):
+            if y < pad + 16:
+                shift = int(round(lean * (pad + 16 - y) / 16.0 * 2.0))
+            else:
+                shift = 0
+            if shift == 0:
+                banked.blit(surf, (0, y), (0, y, pw, 1))
+            else:
+                if shift > 0:
+                    banked.blit(surf, (shift, y), (0, y, pw - shift, 1))
+                else:
+                    banked.blit(surf, (0, y), (-shift, y, pw + shift, 1))
+        surf = banked
     return surf
 
 
@@ -266,28 +361,35 @@ def draw_crosshair(surf: pygame.Surface, x: float, y: float, t: float,
 
 
 def draw_engine(surf: pygame.Surface, x: float, y: float, t: float, thrust: float = 1.0) -> None:
-    """Twin flickering plasma jets with a soft additive bloom."""
+    """Twin flickering plasma jets with a hot core and soft additive bloom."""
     flick = 0.62 + 0.28 * math.sin(t * 44.0) + 0.12 * math.sin(t * 97.0 + 1.3)
     flick = max(0.35, min(1.0, flick))
-    for dx in (-3, 3):
-        length = max(2, int(7 * thrust * flick))
+    for dx in (-4, 4):
+        length = max(3, int((8 + 3 * thrust) * flick * thrust))
         cx = int(x + dx)
-        # outer flame
+        # cool plasma sheath, warm outer flame, white-hot core
+        pygame.draw.polygon(
+            surf, P.CYAN[2],
+            [(cx - 3, int(y)), (cx + 3, int(y)), (cx, int(y + length + 3))],
+        )
         pygame.draw.polygon(
             surf, S.AMBER_DIM,
             [(cx - 2, int(y)), (cx + 2, int(y)), (cx, int(y + length + 1))],
         )
-        # hot core
-        core = max(2, length - 2)
+        core = max(2, length - 1)
         pygame.draw.polygon(
             surf, S.AMBER,
             [(cx - 1, int(y)), (cx + 1, int(y)), (cx, int(y + core))],
         )
         if length >= 4:
-            pygame.draw.line(surf, S.AMBER_HOT, (cx, int(y)), (cx, int(y + max(2, length // 2))))
-            surf.fill(S.WHITE, (cx, int(y), 1, 2))
-    blit_glow(surf, x, y + 3, 13, S.AMBER, 46 if thrust > 0.4 else 26)
-    blit_glow(surf, x, y + 1, 5, S.AMBER_HOT, 50 if thrust > 0.4 else 30)
+            pygame.draw.line(surf, S.AMBER_HOT, (cx, int(y)), (cx, int(y + max(2, length // 2 + 1))), 2)
+            surf.fill(S.WHITE, (cx - 1, int(y), 2, 3))
+        # stray plasma sparks below the nozzle
+        if (int(t * 31) + dx) % 3 == 0:
+            surf.fill(P.CYAN[4], (cx, int(y + length + 2), 1, 2))
+    blit_glow(surf, x, y + 4, 17, S.AMBER, 52 if thrust > 0.4 else 28)
+    blit_glow(surf, x, y + 2, 8, P.CYAN[3], 42 if thrust > 0.4 else 22)
+    blit_glow(surf, x, y + 1, 5, S.AMBER_HOT, 56 if thrust > 0.4 else 32)
 
 
 def draw_shield(surf: pygame.Surface, pos, t: float, charges: int) -> None:
@@ -390,57 +492,92 @@ def meteor_radius(size: str) -> int:
 # Enemies
 # ---------------------------------------------------------------------------
 
-def draw_seeker(surf: pygame.Surface, x: float, y: float, t: float, flash: float = 0.0) -> None:
-    """Small magenta crab-drone with a bright eye."""
+def draw_seeker(surf: pygame.Surface, x: float, y: float, t: float, flash: float = 0.0,
+                warn: bool = False) -> None:
+    """Small magenta crab-drone with a bright eye and an emissive core."""
     x, y = int(x), int(y)
-    blit_glow(surf, x, y, 15, P.MAGENTA[3], 30)
+    pulse = 0.5 + 0.5 * math.sin(t * 9.0)
+    blit_glow(surf, x, y, 15 + int(pulse * 3), P.MAGENTA[3], 34)
     wob = math.sin(t * 7.0) * 1.5
-    wing = [(x - 9, y - 1 + wob), (x - 3, y - 4), (x - 3, y + 3)]
-    pygame.draw.polygon(surf, S.MAGENTA_DIM, wing)
-    pygame.draw.polygon(surf, S.INK, wing, 1)
-    wing = [(x + 9, y - 1 - wob), (x + 3, y - 4), (x + 3, y + 3)]
-    pygame.draw.polygon(surf, S.MAGENTA_DIM, wing)
-    pygame.draw.polygon(surf, S.INK, wing, 1)
+    # hostile silhouette spikes on the wing tips
+    for side, wy in ((-1, wob), (1, -wob)):
+        wing = [(x + side * 9, y - 1 + wy), (x + side * 3, y - 4), (x + side * 3, y + 3)]
+        pygame.draw.polygon(surf, S.MAGENTA_DIM, wing)
+        pygame.draw.polygon(surf, S.INK, wing, 1)
+        pygame.draw.line(surf, S.MAGENTA, (x + side * 10, y - 2 + wy), (x + side * 7, y - 1 + wy), 1)
+    # armoured carapace with a lit upper rim
     body = [(x, y - 6), (x + 5, y), (x, y + 6), (x - 5, y)]
     pygame.draw.polygon(surf, S.MAGENTA, body)
+    pygame.draw.polygon(surf, P.MAGENTA[5], [(x, y - 6), (x + 3, y - 2), (x, y - 1), (x - 3, y - 2)])
     pygame.draw.polygon(surf, S.INK, body, 1)
     pygame.draw.circle(surf, S.INK, (x, y), 3)
-    pygame.draw.circle(surf, S.AMBER_HOT if flash <= 0 else S.WHITE, (x, y), 2)
+    eye = S.AMBER_HOT if flash <= 0 else S.WHITE
+    if warn and int(t * 16) % 2:
+        eye = S.WHITE
+    blit_glow(surf, x, y, 8, eye, 46 + int(30 * pulse))
+    pygame.draw.circle(surf, eye, (x, y), 2)
     pygame.draw.circle(surf, S.MAGENTA_DIM, (x, y), 2, 1)
+    # thin targeting arc telegraphs an imminent lunge
+    if warn:
+        r = 10 + int((t * 14) % 4)
+        pygame.draw.circle(surf, S.RED, (x, y), r, 1)
 
 
-def draw_herald(surf: pygame.Surface, x: float, y: float, t: float, flash: float = 0.0) -> None:
-    """Hovering eye that spits aimed bolts."""
+def draw_herald(surf: pygame.Surface, x: float, y: float, t: float, flash: float = 0.0,
+                warn: bool = False) -> None:
+    """Hovering eye that spits aimed bolts; glows and locks on before firing."""
     x, y = int(x), int(y)
-    blit_glow(surf, x, y, 17, P.MAGENTA[3], 28)
+    pulse = 0.5 + 0.5 * math.sin(t * (14.0 if warn else 4.0))
+    blit_glow(surf, x, y, 17 + (5 if warn else 0), P.MAGENTA[3], 30 + int(18 * pulse))
     for i in range(3):
         sway = math.sin(t * 3.0 + i * 2.1) * 4
         pygame.draw.line(surf, S.MAGENTA_DIM, (x - 4 + i * 4, y + 5), (x - 4 + i * 4 + sway, y + 12), 1)
+    # spiked brow crown = hostile family language
+    for side in (-1, 1):
+        pygame.draw.line(surf, S.MAGENTA_DIM, (x + side * 5, y - 7), (x + side * 9, y - 12), 1)
+        pygame.draw.circle(surf, S.AMBER if warn else S.RED_DIM, (x + side * 9, y - 12), 1)
     pygame.draw.ellipse(surf, S.MAGENTA_DIM, (x - 8, y - 7, 16, 14))
     pygame.draw.ellipse(surf, S.INK, (x - 8, y - 7, 16, 14), 1)
     pygame.draw.ellipse(surf, S.MAGENTA, (x - 6, y - 5, 12, 10))
+    pygame.draw.arc(surf, P.MAGENTA[5], (x - 6, y - 5, 12, 10), 3.4, 5.8, 1)
     pygame.draw.ellipse(surf, S.INK, (x - 4, y - 4, 8, 8))
     look = int(math.sin(t * 1.6) * 1.5)
-    pygame.draw.circle(surf, S.AMBER_HOT if flash <= 0 else S.WHITE, (x + look, y), 2)
+    core = S.AMBER_HOT if flash <= 0 else S.WHITE
+    if warn:
+        core = S.WHITE if int(t * 18) % 2 else S.MAGENTA
+    blit_glow(surf, x + look, y, 9 if warn else 6, core, 56 if warn else 32)
+    pygame.draw.circle(surf, core, (x + look, y), 2)
     pygame.draw.circle(surf, S.AMBER, (x + look, y), 1)
     # brow
     pygame.draw.line(surf, S.STEEL_DARK, (x - 6, y - 3), (x - 2, y - 5))
     pygame.draw.line(surf, S.STEEL_DARK, (x + 6, y - 3), (x + 2, y - 5))
+    if warn:
+        r = 12 + int((t * 16) % 3)
+        pygame.draw.circle(surf, S.WHITE, (x, y), r, 1)
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            pygame.draw.line(surf, S.MAGENTA, (x + dx * (r - 2), y + dy * (r - 2)),
+                             (x + dx * (r + 3), y + dy * (r + 3)), 1)
 
 
 def draw_ram(surf: pygame.Surface, x: float, y: float, t: float, windup: float = 0.0) -> None:
     """Arrowhead that telegraphs, then dives."""
     x, y = int(x), int(y)
-    blit_glow(surf, x, y, 15, P.RED[3], 26)
+    pulse = 0.5 + 0.5 * math.sin(t * 16.0)
+    blit_glow(surf, x, y, 15 + int(pulse * 4), P.RED[3], 28 + int(24 * pulse))
     body = [(x, y + 8), (x - 6, y - 1), (x - 3, y - 1), (x - 3, y - 7), (x + 3, y - 7), (x + 3, y - 1), (x + 6, y - 1)]
     col = S.RED
     if windup > 0 and int(t * 22) % 2 == 0:
         col = S.WHITE
     pygame.draw.polygon(surf, col, body)
+    pygame.draw.polygon(surf, P.RED[5], [(x, y + 7), (x - 2, y + 1), (x, y - 2), (x + 2, y + 1)])
     pygame.draw.polygon(surf, S.INK, body, 1)
-    pygame.draw.line(surf, S.RED_DIM, (x - 2, y - 5), (x - 2, y + 3))
-    pygame.draw.line(surf, S.RED_DIM, (x + 2, y - 5), (x + 2, y + 3))
-    pygame.draw.circle(surf, S.AMBER_HOT, (x, y + 1), 1)
+    # side stabiliser spikes
+    pygame.draw.line(surf, S.RED_DIM, (x - 7, y - 2), (x - 3, y - 1), 1)
+    pygame.draw.line(surf, S.RED_DIM, (x + 7, y - 2), (x + 3, y - 1), 1)
+    pygame.draw.line(surf, P.RED[5], (x - 2, y - 5), (x - 2, y + 3))
+    pygame.draw.line(surf, P.RED[5], (x + 2, y - 5), (x + 2, y + 3))
+    blit_glow(surf, x, y + 1, 6, S.AMBER_HOT, 40 + int(30 * pulse))
+    pygame.draw.circle(surf, S.AMBER_HOT, (x, y + 1), 2 if windup else 1)
 
 
 def draw_shard(surf: pygame.Surface, x: float, y: float, t: float) -> None:
@@ -590,16 +727,25 @@ def draw_shepherd(surf: pygame.Surface, x: float, y: float, t: float, phase: int
 def portrait_pilot(t: float) -> pygame.Surface:
     surf = _new(34, 34)
     surf.fill((0, 0, 0, 0))
+    bob = 1 if math.sin(t * 1.7) > 0.45 else 0
+    blink = int(t * 0.85) % 4 == 0 and (t * 0.85) % 1.0 < 0.14
     pygame.draw.rect(surf, S.CYAN_DARK, (2, 2, 30, 30), border_radius=2)
     pygame.draw.rect(surf, S.STEEL_DARK, (6, 24, 22, 8))
-    helmet = (8, 6, 20, 18)
+    helmet = (8, 6 + bob, 20, 18)
     pygame.draw.ellipse(surf, S.STEEL_MID, helmet)
     pygame.draw.ellipse(surf, S.INK, helmet, 1)
-    pygame.draw.ellipse(surf, S.CYAN_DARK, (10, 10, 16, 10))
-    pygame.draw.ellipse(surf, S.CYAN, (11, 11, 14, 7))
-    pygame.draw.ellipse(surf, S.WHITE, (14, 12, 5, 2))
+    pygame.draw.ellipse(surf, S.CYAN_DARK, (10, 10 + bob, 16, 10))
+    if blink:
+        pygame.draw.line(surf, S.CYAN, (11, 14 + bob), (24, 14 + bob), 1)
+    else:
+        pygame.draw.ellipse(surf, S.CYAN, (11, 11 + bob, 14, 7))
+        pygame.draw.ellipse(surf, S.WHITE, (14, 12 + bob, 5, 2))
+        pygame.draw.line(surf, S.CYAN_DIM, (18, 14 + bob), (24, 13 + bob), 1)
     pygame.draw.rect(surf, S.STEEL, (9, 21, 18, 3))
-    pygame.draw.circle(surf, S.AMBER if int(t * 2) % 2 else S.AMBER_DIM, (27, 8), 2)
+    lamp = S.AMBER if int(t * 2) % 2 else S.AMBER_DIM
+    pygame.draw.circle(surf, lamp, (27, 8), 2)
+    if int(t * 2) % 2:
+        blit_glow(surf, 27, 8, 5, S.AMBER, 40)
     return surf
 
 
@@ -615,6 +761,14 @@ def portrait_sova(t: float) -> pygame.Surface:
     pygame.draw.circle(surf, S.INK, (17, 17), 5)
     pygame.draw.circle(surf, S.CYAN, (17, 17), 4)
     pygame.draw.circle(surf, S.WHITE, (16, 16), 1)
+    # rotating scan line inside the lens
+    ang = t * 2.2
+    pygame.draw.line(surf, S.CYAN_DIM, (17, 17),
+                     (int(17 + math.cos(ang) * 8), int(17 + math.sin(ang) * 8)), 1)
+    for i in range(3):
+        a = t * 1.4 + i * math.tau / 3
+        px, py = int(17 + math.cos(a) * 10), int(17 + math.sin(a) * 10)
+        surf.fill(S.CYAN_DIM, (px, py, 1, 1))
     pygame.draw.line(surf, S.STEEL, (17, 6), (17, 3), 1)
     pygame.draw.circle(surf, S.AMBER if int(t * 3) % 2 else S.AMBER_DIM, (17, 3), 1)
     return surf
@@ -629,11 +783,14 @@ def portrait_shepherd(t: float) -> pygame.Surface:
         ang = math.tau * i / 6 + t * 0.3
         px, py = 17 + math.cos(ang) * 12, 17 + math.sin(ang) * 12
         pygame.draw.line(surf, S.NEBULA_C, (17, 17), (px, py), 1)
+        if math.sin(t * 4 + i) > 0.4:
+            surf.fill(S.MAGENTA, (int(px), int(py), 2, 2))
     pygame.draw.circle(surf, S.INK, (17, 17), 9)
     pygame.draw.circle(surf, S.MAGENTA, (17, 17), 7, 1)
-    pygame.draw.ellipse(surf, S.AMBER, (13, 12, 8, 10))
-    pygame.draw.ellipse(surf, S.INK, (15, 13, 4, 8))
-    pygame.draw.circle(surf, S.WHITE, (15, 14), 1)
+    look = int(round(math.sin(t * 1.1) * 1.5))
+    pygame.draw.ellipse(surf, S.AMBER, (13 + look, 12, 8, 10))
+    pygame.draw.ellipse(surf, S.INK, (15 + look, 13, 4, 8))
+    pygame.draw.circle(surf, S.WHITE, (15 + look, 14), 1)
     return surf
 
 
@@ -1091,6 +1248,137 @@ def draw_orbital_station(surf: pygame.Surface, sprite: pygame.Surface, x: int, y
         surf.fill(S.RED, (x + 17, y + 23, 1, 1))
     else:
         surf.fill(S.AMBER, (x + 114, y + 23, 1, 1))
+
+
+@lru_cache(maxsize=4)
+def build_haze(seed: int = 1) -> pygame.Surface:
+    """Wide soft nebula layer that drifts slowly behind the starfield.
+
+    Rendered at 160x90 and smoothly enlarged, so it reads as an out-of-focus
+    far plane (fake depth-of-field) instead of competing with crisp foreground
+    pixel art.  Returned at 2x canvas width for seamless wrap scrolling.
+    """
+    lw, lh = 160, 90
+    grid = _fbm_grid(lw, lh, seed + 511, octaves=4, cells=2)
+    low = pygame.Surface((lw, lh), 0, 32)
+    low.fill((0, 0, 0))
+    for y in range(lh):
+        ty = y / (lh - 1)
+        for x in range(lw):
+            v = grid[y][x]
+            m = _smoothstep((v - 0.42) / 0.45)
+            if m <= 0.02:
+                continue
+            warm = _smoothstep((ty - 0.35) / 0.5)
+            col = P.mix(P.NEBULA_VIOLET, P.NEBULA_TEAL, _smoothstep((v - 0.5) / 0.3))
+            col = P.mix(col, P.NEBULA_WARM, warm * 0.5)
+            low.set_at((x, y), (int(col[0] * m * 0.19), int(col[1] * m * 0.19), int(col[2] * m * 0.19)))
+    tile = pygame.transform.smoothscale(low, (S.WIDTH, S.HEIGHT))
+    strip = pygame.Surface((S.WIDTH * 2, S.HEIGHT))
+    strip.blit(tile, (0, 0))
+    # Mirror the second copy: both seams are continuous, so wrap scrolling
+    # has no visible jump.
+    strip.blit(pygame.transform.flip(tile, True, False), (S.WIDTH, 0))
+    return strip
+
+
+@lru_cache(maxsize=1)
+def build_foreground() -> pygame.Surface:
+    """Dark foreground silhouette framing the lower corners (depth layer 8).
+
+    Broken antenna gantry on the left and a torn hull spar with cable on the
+    right.  Near-black steel with a thin rim light, alpha-blended so it frames
+    the action without ever hiding it.  Determined purely by code.
+    """
+    surf = _new(S.WIDTH, S.HEIGHT)
+    ink = (*P.VOID[0], 235)
+    deep = (*P.STEEL[0], 235)
+    mid = (*P.STEEL[1], 235)
+    rim = (*P.STEEL[2], 210)
+
+    # Left: broken antenna gantry rising from the bottom corner.
+    left = [(0, 360), (0, 292), (14, 286), (20, 250), (26, 232), (28, 190), (31, 232), (36, 250), (48, 280),
+            (62, 286), (78, 300), (96, 320), (118, 336), (146, 360)]
+    pygame.draw.polygon(surf, ink, left)
+    pygame.draw.polygon(surf, deep, [(0, 306), (30, 296), (60, 310), (98, 338), (140, 360), (0, 360)])
+    pygame.draw.line(surf, mid, (20, 292), (28, 196), 2)
+    pygame.draw.line(surf, rim, (28, 250), (28, 196), 1)
+    pygame.draw.line(surf, mid, (28, 236), (42, 262), 2)
+    pygame.draw.line(surf, mid, (14, 306), (40, 272), 2)
+    pygame.draw.line(surf, mid, (40, 272), (62, 306), 2)
+    # red beacon on the mast
+    pygame.draw.circle(surf, (*S.RED, 230), (28, 192), 2)
+    blit_glow(surf, 28, 192, 10, S.RED, 90)
+
+    # Right: torn hull spar with hanging cable and a nav lamp.
+    right = [(640, 360), (640, 286), (622, 292), (610, 270), (600, 290), (584, 300), (560, 316),
+             (536, 330), (506, 342), (480, 360)]
+    pygame.draw.polygon(surf, ink, right)
+    pygame.draw.polygon(surf, deep, [(640, 300), (606, 300), (574, 322), (540, 342), (510, 360), (640, 360)])
+    pygame.draw.line(surf, mid, (640, 296), (606, 304), 2)
+    pygame.draw.line(surf, rim, (612, 292), (600, 292), 2)
+    for i, (cx, cy) in enumerate(((600, 292), (592, 304), (580, 314), (566, 322), (550, 332))):
+        pygame.draw.rect(surf, mid, (cx - 1, cy - 1, 3, 3))
+    pygame.draw.line(surf, mid, (604, 300), (574, 352), 1)
+    pygame.draw.line(surf, mid, (574, 352), (566, 360), 1)
+    pygame.draw.rect(surf, rim, (584, 300, 3, 2))
+    pygame.draw.circle(surf, (*S.AMBER, 230), (612, 291), 2)
+    blit_glow(surf, 612, 291, 9, S.AMBER, 70)
+
+    # A few dark foreground specks/dust at the edges.
+    rng = random.Random(909)
+    for _ in range(26):
+        if rng.random() < 0.5:
+            x = rng.randrange(0, 90)
+        else:
+            x = rng.randrange(S.WIDTH - 90, S.WIDTH)
+        y = rng.randrange(250, S.HEIGHT)
+        r = rng.choice((1, 1, 2))
+        surf.fill(ink, (x, y, r, r))
+    return surf
+
+
+def draw_foreground(surf: pygame.Surface, t: float, parallax: float = 0.0,
+                    alpha_scale: float = 1.0) -> None:
+    """Blit the foreground silhouette with a tiny parallax sway."""
+    fg = build_foreground()
+    ox = int(max(-10, min(10, -parallax * 0.085 + math.sin(t * 0.23) * 1.5)))
+    oy = int(math.sin(t * 0.31) * 1.0)
+    if alpha_scale < 0.999:
+        fg = fg.copy()
+        fg.set_alpha(int(255 * max(0.0, min(1.0, alpha_scale))))
+    surf.blit(fg, (ox, oy))
+
+
+@lru_cache(maxsize=8)
+def _shaft_sprite(w: int, h: int, color: tuple[int, int, int]) -> pygame.Surface:
+    """Soft diagonal light shaft, pre-multiplied for additive blitting."""
+    low = pygame.Surface((48, 24), pygame.SRCALPHA)
+    for y in range(24):
+        for x in range(48):
+            # slanted band, strongest in the middle, fading toward both edges
+            s = (x - y * 0.7 - 6) / 26.0
+            if 0 < s < 1:
+                a = math.sin(s * math.pi) ** 1.8 * (0.35 + 0.65 * y / 23.0)
+                if a > 0.01:
+                    low.set_at((x, y), (int(color[0] * a), int(color[1] * a), int(color[2] * a), 255))
+    return pygame.transform.smoothscale(low, (w, h))
+
+
+def draw_light_shafts(surf: pygame.Surface, t: float, color=S.CYAN, intensity: int = 42,
+                      origin: tuple[int, int] = (520, -26)) -> None:
+    """Volumetric god-rays spilling from an off-screen source (P2)."""
+    spr = _shaft_sprite(150, 250, color)
+    base = max(4, min(60, intensity))
+    for i, (dx, sway, scale) in enumerate(((-34, 5, 1.0), (42, -4, 0.85), (96, 6, 0.65))):
+        flick = 0.82 + 0.18 * math.sin(t * 0.9 + i * 1.7)
+        layer = spr.copy()
+        layer.fill((int(base * flick),) * 3, special_flags=pygame.BLEND_RGB_MULT)
+        w = int(150 * scale)
+        if abs(w - 150) > 2:
+            layer = pygame.transform.scale(layer, (w, 250))
+        surf.blit(layer, (int(origin[0] - 60 + dx + math.sin(t * 0.21 + i) * sway),
+                          int(origin[1])), special_flags=pygame.BLEND_RGB_ADD)
 
 
 def build_beam() -> pygame.Surface:

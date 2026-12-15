@@ -31,64 +31,83 @@ from .scenes import Scene, bar, dialogue_bottom_height, draw_dialogue_box, lette
 # World geometry
 # ---------------------------------------------------------------------------
 
-WORLD_W, WORLD_H = 640, 384
-# Logical camera viewport of the station (kept from the original framing).
-# The world layer renders here and is scaled nearest-neighbour to the canvas.
-VIEW_W, VIEW_H = S.STATION_VIEW_W, S.STATION_VIEW_H
+# Native 640x360-field station deck.  The room layout is the original 2.5D
+# plan scaled by K=5/3 into canvas pixels (1068x640 world), so the camera
+# frames the same area the old 384x216 viewport showed, but every pixel is
+# drawn 1:1 with no fractional upscale.  Entity sprite sizes stay unchanged.
+SCALE = S.WORLD_SCALE
+WORLD_W, WORLD_H = 1068, 640
+VIEW_W, VIEW_H = S.WIDTH, S.HEIGHT
 VIEW_SCALE_X = S.WIDTH / VIEW_W
 VIEW_SCALE_Y = S.HEIGHT / VIEW_H
 WALL = station_art.WALL
 
 # Each day has its own deck.  Day 1 is the 2x2 tutorial layout; days 2 and 3
 # use asymmetric partitions so the archive and the breached station read as
-# different places while staying inside the same 640x384 world.
+# different places while staying inside the same 1068x640 world.
 _ROOM_DATA = {
     1: {
-        "a": (0, 192, 320, 192),
-        "b": (0, 0, 320, 192),
-        "c": (320, 0, 320, 192),
-        "d": (320, 192, 320, 192),
+        "a": (0, 320, 534, 320),
+        "b": (0, 0, 534, 320),
+        "c": (534, 0, 534, 320),
+        "d": (534, 320, 534, 320),
     },
     2: {
-        "a": (0, 150, 220, 234),
-        "b": (0, 0, 220, 150),
-        "c": (220, 0, 420, 230),
-        "d": (220, 230, 420, 154),
+        "a": (0, 250, 367, 390),
+        "b": (0, 0, 367, 250),
+        "c": (367, 0, 701, 383),
+        "d": (367, 383, 701, 257),
     },
     3: {
-        "a": (0, 0, 250, 192),
-        "b": (250, 0, 390, 192),
-        "c": (0, 192, 390, 192),
-        "d": (390, 192, 250, 192),
+        "a": (0, 0, 417, 320),
+        "b": (417, 0, 651, 320),
+        "c": (0, 320, 650, 320),
+        "d": (650, 320, 418, 320),
     },
 }
 
 _DOOR_DATA = {
     1: [
-        ("a", "b", (138, 168, 44, 48)),
-        ("b", "c", (296, 74, 48, 44)),
-        ("c", "d", (458, 168, 44, 48)),
-        ("a", "d", (296, 266, 48, 44)),
+        ("a", "b", (230, 280, 73, 80)),
+        ("b", "c", (493, 123, 80, 73)),
+        ("c", "d", (763, 280, 73, 80)),
+        ("a", "d", (493, 443, 80, 73)),
     ],
     2: [
-        ("a", "b", (78, 128, 48, 44)),
-        ("b", "c", (198, 56, 44, 48)),
-        ("c", "d", (408, 208, 48, 44)),
-        ("a", "d", (198, 294, 44, 48)),
+        ("a", "b", (130, 213, 80, 73)),
+        ("b", "c", (330, 93, 73, 80)),
+        ("c", "d", (680, 347, 80, 73)),
+        ("a", "d", (330, 490, 73, 80)),
     ],
     3: [
-        ("a", "b", (228, 62, 44, 48)),
-        ("a", "c", (88, 170, 48, 44)),
-        ("b", "d", (492, 170, 48, 44)),
-        ("c", "d", (368, 286, 44, 48)),
+        ("a", "b", (380, 103, 73, 80)),
+        ("a", "c", (147, 283, 80, 73)),
+        ("b", "d", (820, 283, 80, 73)),
+        ("c", "d", (613, 477, 73, 80)),
     ],
 }
 
 _START_DATA = {
-    1: (160.0, 320.0),
-    2: (56.0, 345.0),
-    3: (40.0, 160.0),
+    1: (267.0, 533.0),
+    2: (93.0, 575.0),
+    3: (67.0, 267.0),
 }
+
+
+def _scaled_plan(plan: "DayPlan") -> "DayPlan":
+    """Convert a plan authored in the old 640x384 logical grid to native px."""
+    for task in plan.tasks:
+        task.x *= SCALE
+        task.y *= SCALE
+    plan.enemies = {
+        room: [(kind, x * SCALE, y * SCALE) for kind, x, y in items]
+        for room, items in plan.enemies.items()
+    }
+    plan.shards = [(x * SCALE, y * SCALE) for x, y in plan.shards]
+    for log in plan.logs:
+        log.x *= SCALE
+        log.y *= SCALE
+    return plan
 
 
 @dataclass
@@ -107,7 +126,7 @@ class StationGeometry:
             for rid, rect in self.rooms.items()
         }
         self.door_rects = [
-            rect.inflate(12, 12) for _a, _b, rect in self.doors
+            rect.inflate(20, 20) for _a, _b, rect in self.doors
         ]
         self.walk_rects = list(self.inner.values())
 
@@ -307,7 +326,7 @@ def build_plan(day: int) -> DayPlan:
         for info in (station_story.CREW_LOGS.get(day, {}),)
         if info
     ]
-    return DayPlan(day, tasks, enemies, shards, o2, logs)
+    return _scaled_plan(DayPlan(day, tasks, enemies, shards, o2, logs))
 
 
 # ---------------------------------------------------------------------------
@@ -374,7 +393,7 @@ class Soyka:
             self.dash_t = 0.13
             self.dash_cd = 1.0
             self.invuln = max(self.invuln, 0.28)
-            scene.fx.spark(self.pos.x, self.pos.y - 8, S.CYAN, 10, 100, 0.3, 1)
+            scene.fx.spark(self.pos.x, self.pos.y - 12, S.CYAN, 10, 120, 0.3, 1)
             scene.sfx("dash")
 
         aim = scene.aim_vector()
@@ -387,11 +406,11 @@ class Soyka:
 
         if self.dash_t > 0:
             self.dash_t -= dt
-            scene.try_move(self, self.dash_dir.x * 300 * dt, self.dash_dir.y * 300 * dt)
-            scene.fx.trail(self.pos.x, self.pos.y - 8, S.CYAN_DIM, 1, 4, 0.25)
+            scene.try_move(self, self.dash_dir.x * 300 * SCALE * dt, self.dash_dir.y * 300 * SCALE * dt)
+            scene.fx.trail(self.pos.x, self.pos.y - 12, S.CYAN_DIM, 1, 6, 0.25)
         else:
-            speed = 62.0 if scene.carrying else 82.0
-            self.vel = self.vel.move_towards(move * speed, 700 * dt)
+            speed = (62.0 if scene.carrying else 82.0) * SCALE
+            self.vel = self.vel.move_towards(move * speed, 700 * SCALE * dt)
             scene.try_move(self, self.vel.x * dt, self.vel.y * dt)
 
         self.moving = move.length_squared() > 0 or self.dash_t > 0
@@ -405,9 +424,9 @@ class Soyka:
         self.fire_t = 0.24
         self.muzzle = 0.07
         direction = self.aim.normalize() if self.aim.length_squared() else pygame.Vector2(0, -1)
-        start = self.pos + direction * 7 + pygame.Vector2(0, -8)
-        scene.bullets.append(StationBullet(start.x, start.y, direction.x * 330, direction.y * 330))
-        scene.fx.spark(start.x, start.y, S.CYAN, 2, 40, 0.12, 1)
+        start = self.pos + direction * 11 + pygame.Vector2(0, -12)
+        scene.bullets.append(StationBullet(start.x, start.y, direction.x * 330 * SCALE, direction.y * 330 * SCALE))
+        scene.fx.spark(start.x, start.y, S.CYAN, 2, 64, 0.12, 1)
         scene.fx.shake.add(0.025)
         scene.sfx("shoot")
 
@@ -450,10 +469,11 @@ class StationBullet:
 
     def draw(self, surf, ox, oy, t: float = 0.0) -> None:
         x, y = self.pos.x - ox, self.pos.y - oy
-        art.blit_glow(surf, x, y, 7, S.CYAN, 48)
-        tail_x, tail_y = x - self.vel.x * 0.016, y - self.vel.y * 0.016
+        art.blit_glow(surf, x, y, 8, S.CYAN, 52)
+        tail_x, tail_y = x - self.vel.x * 0.016 / SCALE, y - self.vel.y * 0.016 / SCALE
         pygame.draw.line(surf, S.CYAN_DARK, (x, y), (tail_x, tail_y), 1)
-        pygame.draw.line(surf, S.CYAN, (x, y), (x - self.vel.x * 0.007, y - self.vel.y * 0.007), 2)
+        tip_x, tip_y = x - self.vel.x * 0.008 / SCALE, y - self.vel.y * 0.008 / SCALE
+        pygame.draw.line(surf, S.CYAN, (x, y), (tip_x, tip_y), 2)
         surf.fill(S.WHITE, (int(x) - 1, int(y) - 1, 2, 2))
 
 
@@ -475,7 +495,7 @@ class Bolt:
     def draw(self, surf, ox, oy, t: float = 0.0) -> None:
         station_art.draw_bolt(surf, self.pos.x - ox, self.pos.y - oy, t)
         # short magenta trail behind the bolt
-        tx, ty = self.pos.x - ox - self.vel.x * 0.028, self.pos.y - oy - self.vel.y * 0.028
+        tx, ty = self.pos.x - ox - self.vel.x * 0.026 / SCALE, self.pos.y - oy - self.vel.y * 0.026 / SCALE
         surf.fill(S.MAGENTA_DIM, (int(tx), int(ty), 1, 1))
 
 
@@ -491,12 +511,12 @@ class StationEnemy:
         self.day = day
         if kind == "dust":
             self.hp = 1 + (1 if day >= 2 else 0)
-            self.radius = 7
-            self.speed = 30 + day * 4
+            self.radius = 10
+            self.speed = (30 + day * 4) * SCALE
         else:
             self.hp = 2 + (1 if day >= 3 else 0)
-            self.radius = 8
-            self.speed = 26 + day * 3
+            self.radius = 11
+            self.speed = (26 + day * 3) * SCALE
 
     @property
     def sort_y(self) -> float:
@@ -520,31 +540,31 @@ class StationEnemy:
         delta = player.pos - self.pos
         dist = delta.length()
         if self.kind == "dust":
-            if dist < 260 and dist > 1:
+            if dist < 260 * SCALE and dist > 1:
                 direction = delta / dist
                 wobble = math.sin(self.t * 3.0) * 0.35
                 direction = direction.rotate(math.degrees(wobble))
                 scene.try_move(self, direction.x * self.speed * dt, direction.y * self.speed * dt)
-            if dist < 13 and self.melee_t <= 0:
+            if dist < 15 * SCALE and self.melee_t <= 0:
                 self.melee_t = 1.1
                 player.hit(8, scene)
-                scene.fx.spark(player.pos.x, player.pos.y - 6, S.RED, 5, 55, 0.3, 1)
+                scene.fx.spark(player.pos.x, player.pos.y - 10, S.RED, 5, 80, 0.3, 1)
         else:
-            if dist < 230 and dist > 1:
+            if dist < 230 * SCALE and dist > 1:
                 direction = delta / dist
-                if dist > 78:
+                if dist > 78 * SCALE:
                     scene.try_move(self, direction.x * self.speed * dt, direction.y * self.speed * dt)
-                elif dist < 48:
+                elif dist < 48 * SCALE:
                     scene.try_move(self, -direction.x * self.speed * dt, -direction.y * self.speed * dt)
                 else:
                     strafe = pygame.Vector2(-direction.y, direction.x)
                     scene.try_move(self, strafe.x * self.speed * 0.7 * dt, strafe.y * self.speed * 0.7 * dt)
-                if self.fire_t <= 0 and dist < 210:
+                if self.fire_t <= 0 and dist < 210 * SCALE:
                     self.fire_t = max(1.4, 2.3 - self.day * 0.2)
                     direction = delta.normalize()
                     scene.bolts.append(Bolt(
                         self.pos.x, self.pos.y,
-                        direction.x * 92, direction.y * 92,
+                        direction.x * 92 * SCALE, direction.y * 92 * SCALE,
                     ))
                     scene.sfx("enemy_shoot", 0.35)
 
@@ -646,7 +666,6 @@ class DayShiftScene(Scene):
         self.bloom = 54
         self.keys: dict = {}
         self.view = pygame.Surface((VIEW_W, VIEW_H), 0, 32)
-        self.world_scaled = pygame.Surface((S.WIDTH, S.HEIGHT), 0, 32)
         self.fx_surface = pygame.Surface((WORLD_W, WORLD_H), pygame.SRCALPHA)
         self.map = station_art.build_map(self.rooms, self.doors, self.day)
         self.scanlines = art.build_scanlines(S.WIDTH, S.HEIGHT, 2)
@@ -748,7 +767,7 @@ class DayShiftScene(Scene):
             ly = my / VIEW_SCALE_Y
             target = pygame.Vector2(lx + self.camera.x, ly + self.camera.y)
             delta = target - self.player.pos
-            if delta.length() > 8:
+            if delta.length() > 13:
                 return delta.normalize()
         return pygame.Vector2(0, 0)
 
@@ -860,8 +879,8 @@ class DayShiftScene(Scene):
             obj.pos.x += dx
         if self.walkable(obj.pos.x, obj.pos.y + dy):
             obj.pos.y += dy
-        obj.pos.x = _clamp(obj.pos.x, 8, WORLD_W - 8)
-        obj.pos.y = _clamp(obj.pos.y, 8, WORLD_H - 8)
+        obj.pos.x = _clamp(obj.pos.x, 10, WORLD_W - 10)
+        obj.pos.y = _clamp(obj.pos.y, 10, WORLD_H - 10)
 
     def _room_at(self, pos: pygame.Vector2) -> str | None:
         for rid, rect in self.inner.items():
@@ -912,7 +931,7 @@ class DayShiftScene(Scene):
             self.radio(station_story.SHEPHERD_TAUNTS[3].text, "shepherd", 3.2)
 
     # -- tasks ---------------------------------------------------------
-    def _nearest_task(self, kinds: tuple[str, ...], radius: float = 26.0) -> Task | None:
+    def _nearest_task(self, kinds: tuple[str, ...], radius: float = 43.0) -> Task | None:
         best = None
         best_dist = radius
         for task in self.tasks:
@@ -924,7 +943,7 @@ class DayShiftScene(Scene):
                 best_dist = dist
         return best
 
-    def _nearest_log(self, radius: float = 22.0) -> LogPoint | None:
+    def _nearest_log(self, radius: float = 37.0) -> LogPoint | None:
         best = None
         best_dist = radius
         for log in self.logs:
@@ -1135,7 +1154,7 @@ class DayShiftScene(Scene):
         for bolt in self.bolts:
             bolt.update(dt, self)
         for shard in self.shards:
-            if shard.alive and (shard.pos - self.player.pos).length() < 11:
+            if shard.alive and (shard.pos - self.player.pos).length() < 18:
                 shard.alive = False
                 self.collected_shards += 1
                 self.sfx("shard")
@@ -1174,15 +1193,15 @@ class DayShiftScene(Scene):
             for enemy in self.enemies:
                 if enemy.dead:
                     continue
-                if (enemy.pos - bullet.pos).length() <= enemy.radius + 2:
+                if (enemy.pos - bullet.pos).length() <= enemy.radius + 3:
                     bullet.alive = False
                     enemy.damage(1, self)
-                    self.fx.spark(bullet.pos.x, bullet.pos.y, S.WHITE, 3, 40, 0.2, 1)
+                    self.fx.spark(bullet.pos.x, bullet.pos.y, S.WHITE, 4, 70, 0.22, 1)
                     break
         for bolt in self.bolts:
             if not bolt.alive:
                 continue
-            if (bolt.pos - self.player.pos).length() <= 8:
+            if (bolt.pos - self.player.pos).length() <= 12:
                 bolt.alive = False
                 self.player.hit(6, self)
 
@@ -1196,6 +1215,8 @@ class DayShiftScene(Scene):
         self.score += 50
         self.sfx("explode", 0.45)
         self.fx.explosion(enemy.pos.x, enemy.pos.y, S.RED if enemy.kind == "dust" else S.CYAN, 0.7, 0.2)
+        self.fx.debris(enemy.pos.x, enemy.pos.y, S.STEEL_MID, 5, 70)
+        self.fx.impact(enemy.pos.x, enemy.pos.y, S.WHITE, 0.7, 0.12)
 
     # -- objective -----------------------------------------------------
     def _count(self, kind: str) -> tuple[int, int]:
@@ -1239,8 +1260,8 @@ class DayShiftScene(Scene):
     # -- drawing -------------------------------------------------------
     def draw(self, surf: pygame.Surface) -> None:
         cx, cy = self._render_world()
-        pygame.transform.scale(self.view, (S.WIDTH, S.HEIGHT), self.world_scaled)
-        surf.blit(self.world_scaled, (0, 0))
+        # Native 640x360 field: the world view is already canvas-sized.
+        surf.blit(self.view, (0, 0))
         surf.blit(self.scanlines, (0, 0))
         if self.focus is not None and self.state == "play":
             self.focus.draw(surf, self)
@@ -1285,9 +1306,9 @@ class DayShiftScene(Scene):
     def _windows(self) -> list[pygame.Rect]:
         """World-space glass panes that show the weather outside."""
         return [pygame.Rect(
-            self.inner["d"].centerx - 46,
+            self.inner["d"].centerx - 76,
             self.rooms["d"].y + 1,
-            92, WALL + 8,
+            152, WALL + 14,
         )]
 
     def _lights(self) -> list[tuple[float, float, int, tuple[int, int, int], int]]:
@@ -1295,41 +1316,41 @@ class DayShiftScene(Scene):
         accent = self.atmo.accent
         for rect in self.rooms.values():
             inner = rect.inflate(-WALL * 2, -WALL * 2)
-            for x in range(inner.x + 34, inner.right - 20, 76):
-                lights.append((x, inner.y + WALL + 8, station_fx.LAMP_RADIUS, accent, 24))
-                lights.append((x, inner.y + 92, 46, accent, 9))
+            for x in range(inner.x + 48, inner.right - 28, 124):
+                lights.append((x, inner.y + WALL + 13, station_fx.LAMP_RADIUS, accent, 24))
+                lights.append((x, inner.y + 153, 76, accent, 9))
         for window in self._windows():
             color = S.CYAN if self.day == 1 else S.AMBER if self.day == 2 else S.RED
             strength = 9 + int(18 * self.atmo.flash) + (4 if self.day == 3 else 0)
-            lights.append((window.centerx, window.centery, 52, color, strength))
+            lights.append((window.centerx, window.centery, 86, color, strength))
         # warm/cool threshold lights spilling through each doorway
         door_col = S.CYAN if self.day == 1 else S.AMBER if self.day == 2 else S.RED
         for _a, _b, door in self.doors:
-            lights.append((door.centerx, door.centery, 36, door_col, 6))
+            lights.append((door.centerx, door.centery, 58, door_col, 7))
         for task in self.tasks:
             if task.kind == "panel" and task.done:
-                lights.append((task.x, task.y, 54, S.CYAN, 24))
+                lights.append((task.x, task.y, 90, S.CYAN, 24))
             elif task.kind == "socket" and task.filled:
-                lights.append((task.x, task.y, 46, S.RED, 17))
+                lights.append((task.x, task.y, 74, S.RED, 17))
             elif task.kind == "console":
                 color = S.CYAN if task.room != "d" else S.AMBER
-                lights.append((task.x, task.y, 54 if task.done else 30, color, 22 if task.done else 7))
+                lights.append((task.x, task.y, 88 if task.done else 52, color, 22 if task.done else 8))
             elif task.kind == "core":
                 color = S.AMBER if task.done else S.RED
-                lights.append((task.x, task.y, 62, color, 26 if task.done else 9))
+                lights.append((task.x, task.y, 100, color, 26 if task.done else 10))
             elif task.kind in ("crack", "breach") and not task.done:
-                lights.append((task.x, task.y, 30, S.RED, 6))
+                lights.append((task.x, task.y, 52, S.RED, 7))
             elif task.kind == "airlock" and not task.done:
-                lights.append((task.x, task.y, 32, S.RED, 7))
+                lights.append((task.x, task.y, 56, S.RED, 8))
         for shard in self.shards:
             if shard.alive:
-                lights.append((shard.pos.x, shard.pos.y, 18, S.MAGENTA, 7))
+                lights.append((shard.pos.x, shard.pos.y, 32, S.MAGENTA, 8))
         for log in self.logs:
             color = S.CYAN if not log.found else S.AMBER_DIM
-            lights.append((log.x, log.y, 22, color, 9 if not log.found else 4))
+            lights.append((log.x, log.y, 38, color, 10 if not log.found else 5))
         bridge = self.rooms["d"]
-        lights.append((bridge.centerx, bridge.y + 10, 56, S.AMBER, 10))
-        lights.append((self.player.pos.x, self.player.pos.y, 50, S.CYAN, 14))
+        lights.append((bridge.centerx, bridge.y + 14, 92, S.AMBER, 10))
+        lights.append((self.player.pos.x, self.player.pos.y, 84, S.CYAN, 16))
         return lights
 
     def _render_world(self) -> tuple[int, int]:
@@ -1382,7 +1403,7 @@ class DayShiftScene(Scene):
         shards_text = f"ОСКОЛКИ {self.collected_shards}"
         sw = font.text_width(shards_text, 1) + 16
         station_art.hud_panel(surf, (S.WIDTH - sw - 3, 3, sw, 13), S.DEEP, 214, S.MAGENTA_DIM, 3)
-        font.draw(surf, shards_text, S.WIDTH - 9, 7, S.MAGENTA, 1, "right", shadow=S.INK)
+        font.draw(surf, shards_text, S.WIDTH - 9, 7, S.HUD_MAGENTA, 1, "right", shadow=S.INK)
 
         # objective chip just under the top strip, sized to its text
         objective = self.objective()
@@ -1391,6 +1412,9 @@ class DayShiftScene(Scene):
         station_art.hud_panel(surf, (ox, 17, ow, 13), S.VOID, 206, S.CYAN_DARK, 3)
         pygame.draw.line(surf, accent, (ox + 6, 22), (ox + 10, 22), 1)
         pygame.draw.line(surf, accent, (ox + ow - 11, 22), (ox + ow - 7, 22), 1)
+        # micro-animated telemetry sweep along the objective chip underline
+        sweep = ox + 14 + int((self.t * 42) % max(1, ow - 28))
+        surf.fill(accent, (sweep, 29, min(8, ox + ow - 8 - sweep), 1))
         font.draw(surf, objective, S.WIDTH // 2, 19, S.WHITE, 1, "center", shadow=S.INK)
 
         # bottom status plate
@@ -1404,14 +1428,14 @@ class DayShiftScene(Scene):
         row1 = S.HEIGHT - 22
         row2 = S.HEIGHT - 11
         # hull
-        font.draw(surf, "КОРПУС", 6, row1, S.STEEL_MID, 1)
+        font.draw(surf, "КОРПУС", 6, row1, S.HUD_MUTED, 1)
         hull_ratio = self.player.hull / self.player.max_hull
         hull_color = S.GREEN if hull_ratio > 0.5 else S.AMBER if hull_ratio > 0.25 else S.RED
         bar(surf, 42, row1 + 1, 32, 4, hull_ratio, hull_color)
         for i in range(1, 4):
             surf.fill(S.INK, (42 + i * 8, row1 + 1, 1, 4))
         # oxygen with low-O2 pulse
-        font.draw(surf, "КИСЛОРОД", 80, row1, S.STEEL_MID, 1)
+        font.draw(surf, "КИСЛОРОД", 80, row1, S.HUD_MUTED, 1)
         o2_ratio = self.oxygen / self.oxygen_max
         if o2_ratio <= 0.35:
             col = S.RED if self.atmo.pulse > 0.5 else S.AMBER
@@ -1431,16 +1455,16 @@ class DayShiftScene(Scene):
         font.draw(surf, room, 170 + 5, row1, S.CYAN, 1, shadow=S.INK)
         # right status
         if self.carrying:
-            text, col = "ЗАРЯД В РУКАХ", S.RED
+            text, col = "ЗАРЯД В РУКАХ", S.HUD_RED
         elif not self.has_kit and self.day in (1, 3):
             text, col = "НУЖЕН РЕМКОМПЛЕКТ", S.AMBER
         else:
-            text, col = f"ДЕНЬ {self.day}/3", S.RED if self.day == 3 else S.CYAN
+            text, col = f"ДЕНЬ {self.day}/3", S.HUD_RED if self.day == 3 else S.CYAN
         font.draw(surf, text, S.WIDTH - 6, row1, col, 1, "right", shadow=S.INK)
         # key hints
         for label, kx in (("E — ДЕЙСТВИЕ", 6), ("SHIFT — РЫВОК", 84), ("TAB — КАРТА", 170)):
-            font.draw(surf, label, kx, row2, S.STEEL_MID, 1)
-        font.draw(surf, "ESC — ПАУЗА", S.WIDTH - 6, row2, S.STEEL_MID, 1, "right")
+            font.draw(surf, label, kx, row2, S.HUD_MUTED, 1)
+        font.draw(surf, "ESC — ПАУЗА", S.WIDTH - 6, row2, S.HUD_MUTED, 1, "right")
         pygame.draw.line(surf, S.DEEP, (162, row2 + 1), (162, row2 + 6), 1)
         pygame.draw.line(surf, S.DEEP, (S.WIDTH - 72, row2 + 1), (S.WIDTH - 72, row2 + 6), 1)
 
@@ -1454,7 +1478,8 @@ class DayShiftScene(Scene):
             art.draw_portrait(surf, "sova" if who == "sova" else "shepherd", 9, panel_y + 3, self.t)
             pygame.draw.rect(surf, col, (9, panel_y + 3, 34, 34), 1)
             name = "СОВА-9" if who == "sova" else "ПАСТЫРЬ"
-            font.draw(surf, name, 50, panel_y + 5, col, 1, shadow=S.INK)
+            name_col = S.CYAN if who == "sova" else S.HUD_MAGENTA
+            font.draw(surf, name, 50, panel_y + 5, name_col, 1, shadow=S.INK)
             # signal equaliser
             eq_x = S.WIDTH - 34
             for i in range(4):
@@ -1530,7 +1555,7 @@ class DayShiftScene(Scene):
         surf.blit(panel, box.topleft)
         pygame.draw.rect(surf, S.CYAN_DIM, box, 1)
         font.draw(surf, log.title, box.x + 10, box.y + 9, S.AMBER, 1, shadow=S.INK)
-        font.draw(surf, "АРХИВ ЭХО-7", box.right - 10, box.y + 9, S.STEEL_MID, 1, "right")
+        font.draw(surf, "АРХИВ ЭХО-7", box.right - 10, box.y + 9, S.HUD_MUTED, 1, "right")
         pygame.draw.line(surf, S.CYAN_DARK, (box.x + 10, box.y + 22), (box.right - 10, box.y + 22), 1)
         y = box.y + 30
         for line in log.lines:
@@ -1539,7 +1564,7 @@ class DayShiftScene(Scene):
         pygame.draw.line(surf, S.CYAN_DARK, (box.x + 10, box.bottom - 56), (box.right - 10, box.bottom - 56), 1)
         font.draw(surf, "СОВА-9", box.x + 12, box.bottom - 48, S.CYAN, 1)
         font.draw_wrapped(surf, log.reaction, box.x + 12, box.bottom - 38, S.CYAN, box.width - 24, 1, 3, S.INK)
-        font.draw(surf, "E — ЗАКРЫТЬ", box.centerx, box.bottom - 12, S.STEEL_MID, 1, "center")
+        font.draw(surf, "E — ЗАКРЫТЬ", box.centerx, box.bottom - 12, S.HUD_MUTED, 1, "center")
 
     def _draw_briefing(self, surf: pygame.Surface) -> None:
         dim = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
@@ -1552,7 +1577,7 @@ class DayShiftScene(Scene):
         bot_h = dialogue_bottom_height(line.text if line is not None else "")
         letterbox(surf, top_h, bot_h)
         font.draw(surf, self.title, 8, 8, S.AMBER, 1, shadow=S.INK)
-        font.draw(surf, self.tagline, S.WIDTH - 8, 8, S.STEEL_MID, 1, "right")
+        font.draw(surf, self.tagline, S.WIDTH - 8, 8, S.HUD_MUTED, 1, "right")
         if line is not None:
             draw_dialogue_box(
                 surf, line, self.briefing_reveal, self.t,
@@ -1577,16 +1602,16 @@ class DayShiftScene(Scene):
             if i == self.choice_index:
                 font.draw(surf, "▸", box.x + 18, y, S.AMBER, 1)
             font.draw(surf, label, box.centerx, y, color, 1, "center", shadow=S.INK)
-        font.draw(surf, "СТРЕЛКИ — ВЫБОР   E — ПОДТВЕРДИТЬ", box.centerx, box.bottom - 14, S.STEEL_MID, 1, "center")
+        font.draw(surf, "СТРЕЛКИ — ВЫБОР   E — ПОДТВЕРДИТЬ", box.centerx, box.bottom - 14, S.HUD_MUTED, 1, "center")
 
     def _draw_failed(self, surf: pygame.Surface) -> None:
         dim = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
         dim.fill((*S.VOID, 200))
         surf.blit(dim, (0, 0))
-        font.draw(surf, "СМЕНА ПРОВАЛЕНА", S.WIDTH // 2, 112, S.RED, 2, "center", shadow=S.INK)
+        font.draw(surf, "СМЕНА ПРОВАЛЕНА", S.WIDTH // 2, 112, S.HUD_RED, 2, "center", shadow=S.INK)
         font.draw(surf, self.fail_reason, S.WIDTH // 2, 142, S.STEEL, 1, "center")
         font.draw(surf, "R — ПОВТОРИТЬ СМЕНУ", S.WIDTH // 2, 190, S.AMBER, 1, "center")
-        font.draw(surf, "ESC — В МЕНЮ", S.WIDTH // 2, 206, S.STEEL_MID, 1, "center")
+        font.draw(surf, "ESC — В МЕНЮ", S.WIDTH // 2, 206, S.HUD_MUTED, 1, "center")
 
     def _draw_pause(self, surf: pygame.Surface) -> None:
         dim = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
@@ -1594,4 +1619,4 @@ class DayShiftScene(Scene):
         surf.blit(dim, (0, 0))
         font.draw(surf, "ПАУЗА", S.WIDTH // 2, 124, S.AMBER, 2, "center", shadow=S.INK)
         font.draw(surf, "ESC — ПРОДОЛЖИТЬ", S.WIDTH // 2, 162, S.WHITE, 1, "center")
-        font.draw(surf, "Q — В МЕНЮ", S.WIDTH // 2, 178, S.STEEL_MID, 1, "center")
+        font.draw(surf, "Q — В МЕНЮ", S.WIDTH // 2, 178, S.HUD_MUTED, 1, "center")
