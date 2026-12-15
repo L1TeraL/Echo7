@@ -642,7 +642,8 @@ class DayShiftScene(Scene):
         )
         self.fx = Fx()
         self.atmo = station_fx.Atmosphere(self.day)
-        self.bloom = 48
+        self.punch = 10
+        self.bloom = 54
         self.keys: dict = {}
         self.view = pygame.Surface((VIEW_W, VIEW_H), 0, 32)
         self.world_scaled = pygame.Surface((S.WIDTH, S.HEIGHT), 0, 32)
@@ -1080,7 +1081,7 @@ class DayShiftScene(Scene):
         if self.paused:
             return
         self.atmo.update(dt, self, self._power_ratio(), self._danger_level())
-        self.bloom = 48 + (6 if self.day == 2 else 14 if self.day == 3 else 0)
+        self.bloom = 54 + (6 if self.day == 2 else 14 if self.day == 3 else 0)
         self.bloom += int(16 * self.atmo.danger) + int(26 * self.atmo.flash)
         if self.state == "briefing":
             self._update_briefing(dt)

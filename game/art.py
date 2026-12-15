@@ -12,6 +12,7 @@ from functools import lru_cache
 
 import pygame
 
+from . import palette as P
 from . import settings as S
 
 # ---------------------------------------------------------------------------
@@ -123,15 +124,15 @@ _SHIP_ROWS = [left + mid + left[::-1] for left, mid in _SHIP_HALF]
 _SHIP_W = len(_SHIP_ROWS[0])
 _SHIP_H = len(_SHIP_ROWS)
 _SHIP_PALETTE = {
-    "l": (204, 218, 246),
-    "S": S.STEEL,
-    "s": (132, 146, 180),
-    "m": S.STEEL_DARK,
-    "d": (46, 54, 86),
-    "k": S.INK,
-    "#": S.INK,
-    "c": S.CYAN_DIM,
-    "C": S.CYAN,
+    "l": (174, 190, 222),
+    "S": (110, 128, 164),
+    "s": (78, 94, 128),
+    "m": (50, 60, 90),
+    "d": (30, 38, 64),
+    "k": (9, 11, 22),
+    "#": (9, 11, 22),
+    "c": (64, 160, 188),
+    "C": (122, 240, 255),
     "a": S.AMBER,
     "e": S.AMBER_DIM,
     "w": S.WHITE,
@@ -159,6 +160,47 @@ def _ship_base(lean: int = 0) -> pygame.Surface:
     # hot nozzle pixels just above the plasma jets
     for x in (10, 14):
         surf.set_at((pad + x, pad + 22), S.AMBER_HOT)
+
+    # Hull panelling: a darker centre spine, wing seams and a framed canopy.
+    # Only opaque hull pixels are repainted, so the silhouette stays intact.
+    def paint(hx: int, hy: int, color) -> None:
+        if 0 <= hx < _SHIP_W and 0 <= hy < _SHIP_H and surf.get_at((pad + hx, pad + hy)).a >= 40:
+            surf.set_at((pad + hx, pad + hy), color)
+
+    for y in range(7, 19):
+        paint(12, y, (66, 80, 110))
+    for x in range(7, 11):
+        paint(x, 14, (44, 54, 82))
+        paint(x, 16, (44, 54, 82))
+    for x in range(15, 19):
+        paint(x, 14, (44, 54, 82))
+        paint(x, 16, (44, 54, 82))
+    for x in (10, 14):
+        paint(x, 5, (18, 36, 52))
+        paint(x, 6, (18, 36, 52))
+    for x in (11, 12, 13):
+        paint(x, 7, (46, 128, 156))
+    paint(12, 8, (36, 104, 130))
+    paint(11, 9, (24, 60, 82))
+    paint(13, 9, (24, 60, 82))
+
+    # Directional rim light on the upper-left silhouette.  Steel/cyan pixels
+    # get a cool highlight; navigation lights are left untouched.
+    w, h = surf.get_size()
+    for y in range(1, h):
+        for x in range(1, w):
+            pixel = surf.get_at((x, y))
+            if pixel.a < 40:
+                continue
+            left = surf.get_at((x - 1, y))
+            up = surf.get_at((x, y - 1))
+            if left.a >= 40 and up.a >= 40:
+                continue
+            if pixel.b < pixel.r * 1.02:
+                continue
+            if pixel.r + pixel.g + pixel.b > 560:
+                continue
+            surf.set_at((x, y), P.mix((pixel.r, pixel.g, pixel.b), (198, 228, 252), 0.42))
     return surf
 
 
@@ -351,6 +393,7 @@ def meteor_radius(size: str) -> int:
 def draw_seeker(surf: pygame.Surface, x: float, y: float, t: float, flash: float = 0.0) -> None:
     """Small magenta crab-drone with a bright eye."""
     x, y = int(x), int(y)
+    blit_glow(surf, x, y, 15, P.MAGENTA[3], 30)
     wob = math.sin(t * 7.0) * 1.5
     wing = [(x - 9, y - 1 + wob), (x - 3, y - 4), (x - 3, y + 3)]
     pygame.draw.polygon(surf, S.MAGENTA_DIM, wing)
@@ -369,6 +412,7 @@ def draw_seeker(surf: pygame.Surface, x: float, y: float, t: float, flash: float
 def draw_herald(surf: pygame.Surface, x: float, y: float, t: float, flash: float = 0.0) -> None:
     """Hovering eye that spits aimed bolts."""
     x, y = int(x), int(y)
+    blit_glow(surf, x, y, 17, P.MAGENTA[3], 28)
     for i in range(3):
         sway = math.sin(t * 3.0 + i * 2.1) * 4
         pygame.draw.line(surf, S.MAGENTA_DIM, (x - 4 + i * 4, y + 5), (x - 4 + i * 4 + sway, y + 12), 1)
@@ -387,6 +431,7 @@ def draw_herald(surf: pygame.Surface, x: float, y: float, t: float, flash: float
 def draw_ram(surf: pygame.Surface, x: float, y: float, t: float, windup: float = 0.0) -> None:
     """Arrowhead that telegraphs, then dives."""
     x, y = int(x), int(y)
+    blit_glow(surf, x, y, 15, P.RED[3], 26)
     body = [(x, y + 8), (x - 6, y - 1), (x - 3, y - 1), (x - 3, y - 7), (x + 3, y - 7), (x + 3, y - 1), (x + 6, y - 1)]
     col = S.RED
     if windup > 0 and int(t * 22) % 2 == 0:
@@ -642,51 +687,209 @@ def draw_portrait(surf: pygame.Surface, kind: str, x: int, y: int, t: float) -> 
 # Background: sky, planet, colony, beam
 # ---------------------------------------------------------------------------
 
-def build_sky(accent: tuple[int, int, int] = S.NEBULA_A, seed: int = 1) -> pygame.Surface:
-    """Pre-rendered gradient + nebula washes in canvas size, no stars."""
-    surf = pygame.Surface((S.WIDTH, S.HEIGHT), 0, 32)
-    top = (min(255, S.DEEP[0] + accent[0] // 5), min(255, S.DEEP[1] + accent[1] // 6), min(255, S.DEEP[2] + accent[2] // 4))
-    for y in range(S.HEIGHT):
-        t = y / S.HEIGHT
-        r = int(top[0] * (1 - t) + S.VOID[0] * t)
-        g = int(top[1] * (1 - t) + S.VOID[1] * t)
-        b = int(top[2] * (1 - t) + S.VOID[2] * t)
-        pygame.draw.line(surf, (r, g, b), (0, y), (S.WIDTH, y))
-    rng = random.Random(seed)
-    washes = [accent, S.NEBULA_B, S.NEBULA_C]
-    for _ in range(26):
-        col = rng.choice(washes)
-        cx = rng.randrange(-40, S.WIDTH + 40)
-        cy = rng.randrange(-20, S.HEIGHT - 30)
-        rx = rng.randrange(30, 110)
-        ry = rng.randrange(14, 46)
-        alpha = rng.randrange(8, 16)
-        blob = pygame.Surface((rx * 2, ry * 2), pygame.SRCALPHA)
-        pygame.draw.ellipse(blob, (*col, alpha), (0, 0, rx * 2, ry * 2))
-        pygame.draw.ellipse(blob, (*col, alpha // 2), (rx // 2, ry // 2, rx, ry))
-        surf.blit(blob, (cx - rx, cy - ry))
-    # faint galactic band
-    band = pygame.Surface((S.WIDTH, 46), pygame.SRCALPHA)
-    for i in range(46):
-        a = int(16 * math.sin(math.pi * i / 46))
-        pygame.draw.line(band, (*S.STEEL, a), (0, i), (S.WIDTH, i))
-    surf.blit(pygame.transform.rotate(band, -8), (0, 40))
-    return surf
+def _smoothstep(t: float) -> float:
+    t = max(0.0, min(1.0, t))
+    return t * t * (3.0 - 2.0 * t)
 
 
-@lru_cache(maxsize=4)
+def _fbm_grid(width: int, height: int, seed: int, octaves: int = 5,
+              cells: int = 3, persistence: float = 0.5) -> list[list[float]]:
+    """Cheap 2D fractal value noise, generated once and cached by the caller."""
+    total = [[0.0] * width for _ in range(height)]
+    amplitude = 1.0
+    norm = 0.0
+    for octave in range(octaves):
+        cell_count = max(2, cells * (2 ** octave))
+        rng = random.Random(seed + octave * 101)
+        grid_w = cell_count
+        grid_h = max(2, int(cell_count * height / width))
+        grid = [[rng.random() for _ in range(grid_w + 1)] for _ in range(grid_h + 1)]
+        for y in range(height):
+            gy = y / height * grid_h
+            iy = min(grid_h - 1, int(gy))
+            fy = _smoothstep(gy - iy)
+            row = total[y]
+            for x in range(width):
+                gx = x / width * grid_w
+                ix = min(grid_w - 1, int(gx))
+                fx = _smoothstep(gx - ix)
+                a = grid[iy][ix]
+                b = grid[iy][ix + 1]
+                c = grid[iy + 1][ix]
+                d = grid[iy + 1][ix + 1]
+                top = a + (b - a) * fx
+                bottom = c + (d - c) * fx
+                row[x] += (top + (bottom - top) * fy) * amplitude
+        norm += amplitude
+        amplitude *= persistence
+    inv = 1.0 / norm if norm else 1.0
+    for row in total:
+        for x in range(width):
+            row[x] *= inv
+    return total
+
+
+@lru_cache(maxsize=24)
+def build_sky(accent: tuple[int, int, int] = S.NEBULA_A, seed: int = 1,
+              clear_center: bool = False) -> pygame.Surface:
+    """Pre-rendered deep-space backdrop: gradient, fBm nebula and dust.
+
+    The nebula is generated at 160x90 and smoothly enlarged, so it stays
+    cheap while the starfield, planet and foreground keep the pixel grid.
+    """
+    lw, lh = 160, 90
+    clouds = _fbm_grid(lw, lh, seed, octaves=5, cells=3)
+    detail = _fbm_grid(lw, lh, seed + 77, octaves=4, cells=5)
+    low = pygame.Surface((lw, lh), 0, 32)
+    accent_mix = max(0.0, min(1.0, accent[2] / 255.0))
+
+    for y in range(lh):
+        ty = y / (lh - 1)
+        if ty < 0.55:
+            base = P.mix(P.SKY_TOP, P.SKY_MID, ty / 0.55)
+        else:
+            base = P.mix(P.SKY_MID, P.SKY_BOTTOM, (ty - 0.55) / 0.45)
+        for x in range(lw):
+            tx = x / (lw - 1)
+            a = clouds[y][x]
+            b = detail[y][x]
+            # Diagonal galactic band: the nebula is thickest across the frame.
+            band = 1.0 - min(1.0, abs(ty - 0.42 - 0.18 * (tx - 0.5)) * 2.4)
+            mask = _smoothstep((a - 0.22) / 0.52) * (0.30 + 0.70 * band)
+            # Keep teal and violet as distinct cloud families instead of
+            # averaging them into a single desaturated blue.  A hard selector
+            # gives each patch one hue; only the borders blend.
+            hue_sel = _smoothstep((b - 0.46) / 0.07)
+            color = P.mix(P.NEBULA_VIOLET, P.NEBULA_TEAL, hue_sel)
+            color = P.mix(color, accent, 0.04 + 0.07 * accent_mix)
+            if ty > 0.66:
+                color = P.mix(color, P.NEBULA_WARM, (ty - 0.66) / 0.34 * 0.55)
+            col = P.mix(base, color, mask * 0.97)
+            # Dark dust lanes carve depth through the bright clouds.
+            dust = _smoothstep((b - 0.56) / 0.30) * band
+            col = P.mix(col, P.DUST, dust * 0.62)
+            low.set_at((x, y), col)
+
+    sky = pygame.transform.smoothscale(low, (S.WIDTH, S.HEIGHT))
+
+    # Ordered 4x4 dither: a fine pixel texture that also breaks up banding in
+    # the large nebula gradients.  Additive values stay in the 0..3 range.
+    bayer = ((0, 8, 2, 10), (12, 4, 14, 6), (3, 11, 1, 9), (15, 7, 13, 5))
+    tile = pygame.Surface((4, 4))
+    for ty in range(4):
+        for tx in range(4):
+            v = bayer[ty][tx] // 5
+            tile.set_at((tx, ty), (v, v, min(3, v + 1)))
+    dither = pygame.Surface((S.WIDTH, S.HEIGHT))
+    dither.fill((0, 0, 0))
+    for dy in range(0, S.HEIGHT, 4):
+        for dx in range(0, S.WIDTH, 4):
+            dither.blit(tile, (dx, dy))
+    sky.blit(dither, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+
+    # Faint diagonal starlight band, added without alpha so the surface stays
+    # opaque (the display regression test checks for a missing alpha mask).
+    band_low = pygame.Surface((lw, lh))
+    band_low.fill((0, 0, 0))
+    for y in range(lh):
+        for x in range(lw):
+            d = abs((y - lh * 0.44) - 0.17 * (x - lw * 0.5))
+            if d < 26:
+                halo = max(0.0, 1.0 - d / 26.0) ** 2.2
+                core = max(0.0, 1.0 - d / 11.0) ** 2.6
+                # Broad grey starlight plus a warm-white core: the core lifts
+                # the brightest cloud lanes into genuine highlights.
+                v = halo * 15 + core * 46
+                if v > 0.5:
+                    band_low.set_at(
+                        (x, y),
+                        (min(255, int(v * 1.14)), min(255, int(v * 1.04)), min(255, int(v))),
+                    )
+    sky.blit(pygame.transform.smoothscale(band_low, (S.WIDTH, S.HEIGHT)), (0, 0),
+             special_flags=pygame.BLEND_RGB_ADD)
+
+    # A handful of brighter knots keeps the nebula from looking like a wash.
+    rng = random.Random(seed + 991)
+    for _ in range(11):
+        cx = rng.randrange(20, S.WIDTH - 20)
+        cy = rng.randrange(30, S.HEIGHT - 90)
+        radius = rng.randrange(22, 58)
+        color = rng.choice((P.NEBULA_TEAL, P.NEBULA_VIOLET, accent))
+        blit_glow(sky, cx, cy, radius, color, rng.randrange(26, 48))
+    # Two warm knots give the backdrop a third colour family and a sense of
+    # nearby suns, instead of an all-blue field.
+    for cx, cy, radius in ((112, 58, 46), (506, 206, 58)):
+        blit_glow(sky, cx, cy, radius, P.NEBULA_WARM, 30)
+    # Star-forming cores: compact hot highlights the bloom pass can pick up.
+    core_rng = random.Random(seed + 441)
+    for _ in range(7):
+        cx = core_rng.randrange(40, S.WIDTH - 40)
+        cy = core_rng.randrange(30, S.HEIGHT - 110)
+        if clear_center and 190 < cx < 450 and cy < 150:
+            continue
+        radius = core_rng.randrange(14, 26)
+        tint = core_rng.choice(((255, 236, 214), (190, 255, 250), (255, 214, 236)))
+        blit_glow(sky, cx, cy, radius, tint, core_rng.randrange(80, 120))
+    # A handful of hero stars with crisp pixel cross-flares: the brightest
+    # points in the sky, and the source of most of the frame's true
+    # highlights once bloom is applied.
+    flare_rng = random.Random(seed + 1723)
+    for _ in range(7):
+        cx = flare_rng.randrange(60, S.WIDTH - 60)
+        cy = flare_rng.randrange(34, S.HEIGHT - 100)
+        if clear_center and 190 < cx < 450 and cy < 155:
+            continue
+        tint = flare_rng.choice(((214, 244, 255), (255, 232, 196), (255, 210, 236)))
+        blit_glow(sky, cx, cy, flare_rng.randrange(34, 48), tint,
+                  flare_rng.randrange(195, 240))
+        arm = flare_rng.randrange(7, 12)
+        for d in range(1, arm + 1):
+            f = 1.0 - d / (arm + 1)
+            col = tuple(int(c * (0.35 + 0.65 * f)) for c in tint)
+            for dx, dy in ((d, 0), (-d, 0), (0, d), (0, -d)):
+                x, y = cx + dx, cy + dy
+                if 0 <= x < S.WIDTH and 0 <= y < S.HEIGHT:
+                    sky.set_at((x, y), col)
+        sky.fill((255, 255, 255), (cx - 1, cy - 1, 3, 3))
+    # The system's primary sun: a compact white-hot disc with a warm corona
+    # and a crisp cross flare.  It anchors the upper-left and supplies a
+    # large, readable highlight without flattening the dark sky.
+    sx, sy = 112, 62
+    blit_glow(sky, sx, sy, 64, (255, 224, 184), 170)
+    blit_glow(sky, sx, sy, 32, (255, 244, 226), 160)
+    pygame.draw.circle(sky, (255, 250, 236), (sx, sy), 9)
+    pygame.draw.circle(sky, (255, 255, 250), (sx, sy), 6)
+    for d in range(1, 30):
+        f = 1.0 - d / 31.0
+        col = (int(255 * (0.28 + 0.72 * f)), int(232 * (0.28 + 0.72 * f)), int(192 * (0.28 + 0.72 * f)))
+        for px, py in ((sx - d, sy), (sx + d, sy), (sx, sy - d), (sx, sy + d)):
+            if 0 <= px < S.WIDTH and 0 <= py < S.HEIGHT:
+                sky.set_at((px, py), col)
+    return sky
+
+
+@lru_cache(maxsize=8)
 def planet_sprite(radius: int = 34) -> pygame.Surface:
-    """A banded gas giant with a ring, shaded per pixel for a smooth sphere."""
+    """A banded gas giant with atmosphere, ring shadow and night-side lights."""
     pad = 22
     dim = radius * 2 + pad * 2
     surf = _new(dim, dim)
     cx = cy = dim // 2
     light = (-0.55, -0.62, 0.56)  # upper-left key light
-    # ring (back half)
+    lx, ly, lz = light
+
+    # Soft atmosphere halo behind the body.
+    for step in range(7, 0, -1):
+        alpha = 8 + (7 - step) * 5
+        pygame.draw.circle(surf, (*P.CYAN[3], alpha), (cx, cy), radius + step)
+    pygame.draw.circle(surf, (*P.CYAN[2], 26), (cx, cy), radius + 1)
+
+    # Ring (back half).
     ring_rect = (pad - 12, cy - 15, radius * 2 + 24, 30)
-    pygame.draw.ellipse(surf, (*S.STEEL_MID, 55), ring_rect, 2)
-    pygame.draw.ellipse(surf, (*S.CYAN_DIM, 40), (pad - 4, cy - 10, radius * 2 + 8, 20), 1)
-    # body, per-pixel shading with latitude bands
+    pygame.draw.ellipse(surf, (*P.STEEL[3], 80), ring_rect, 2)
+    pygame.draw.ellipse(surf, (*P.CYAN[2], 54), (pad - 4, cy - 10, radius * 2 + 8, 20), 1)
+
+    # Body: latitude bands, terminator and a warm lit limb.
     for y in range(radius * 2 + 1):
         for x in range(radius * 2 + 1):
             dx = (x - radius) / radius
@@ -695,30 +898,66 @@ def planet_sprite(radius: int = 34) -> pygame.Surface:
             if d2 > 1.0:
                 continue
             nz = math.sqrt(max(0.0, 1.0 - d2))
-            lam = max(0.0, dx * light[0] + dy * light[1] + nz * light[2])
-            band = 0.82 + 0.18 * math.sin(dy * 9.0 + 0.6)
-            base = (44 + 26 * band, 66 + 24 * band, 118 + 40 * band)
-            shade = 0.22 + 0.95 * lam
+            lam = max(0.0, dx * lx + dy * ly + nz * lz)
+            band = 0.5 + 0.5 * math.sin(dy * 9.5 + 0.8 + math.sin(dy * 3.2) * 0.4)
+            base = P.mix((34, 64, 118), (92, 54, 132), band * 0.65)
+            shade = 0.16 + 1.08 * (lam ** 0.85)
             col = (
-                int(min(255, base[0] * shade)),
-                int(min(255, base[1] * shade)),
-                int(min(255, base[2] * shade)),
+                min(255, int(base[0] * shade)),
+                min(255, int(base[1] * shade)),
+                min(255, int(base[2] * shade)),
             )
+            if lam > 0.52:
+                col = P.mix(col, (255, 238, 209), (lam - 0.52) * 1.08)
+            # Hot specular glint on the lit upper-left limb.
+            if lam > 0.86:
+                col = P.mix(col, (255, 252, 240), (lam - 0.86) * 2.1)
             surf.set_at((pad + x, pad + y), col)
-    # craters / storms
-    rng = random.Random(21)
-    for _ in range(5):
+
+    # Storms and cloud belts.
+    rng = random.Random(radius * 31 + 7)
+    for _ in range(7):
         a = rng.uniform(0, math.tau)
-        dd = rng.uniform(0, radius * 0.6)
+        dd = rng.uniform(0, radius * 0.72)
         sx = int(cx + math.cos(a) * dd)
         sy = int(cy + math.sin(a) * dd * 0.7)
-        rr = rng.randint(2, 4)
-        pygame.draw.ellipse(surf, (26, 44, 82), (sx - rr, sy - rr // 2, rr * 2, rr))
-    # rim light on the lit limb
-    pygame.draw.arc(surf, (*S.CYAN, 130), (pad, pad, radius * 2, radius * 2), 1.5, 3.6, 1)
-    # ring (front half over the body)
-    pygame.draw.arc(surf, (*S.STEEL, 150), ring_rect, math.pi, math.tau, 2)
-    pygame.draw.arc(surf, (*S.CYAN_DIM, 100), (pad - 4, cy - 10, radius * 2 + 8, 20), math.pi, math.tau, 1)
+        rr = rng.randint(2, max(3, radius // 11))
+        shade = P.mix((26, 44, 82), (128, 72, 140), rng.random() * 0.5)
+        pygame.draw.ellipse(surf, (*shade, 150), (sx - rr, sy - rr // 2, rr * 2, rr))
+
+    # Night-side city lights: tiny warm pixels, only on the dark hemisphere.
+    for _ in range(max(18, radius * 2)):
+        a = rng.uniform(0, math.tau)
+        dd = math.sqrt(rng.random()) * radius * 0.86
+        sx = int(cx + math.cos(a) * dd)
+        sy = int(cy + math.sin(a) * dd * 0.9)
+        dx = (sx - cx) / radius
+        dy = (sy - cy) / radius
+        d2 = dx * dx + dy * dy
+        if d2 > 0.90:
+            continue
+        nz = math.sqrt(max(0.0, 1.0 - d2))
+        if dx * lx + dy * ly + nz * lz > 0.12:
+            continue
+        surf.set_at((sx, sy), rng.choice((P.AMBER[4], P.AMBER[5], P.CYAN[3])))
+
+    # Ring shadow across the body.
+    pygame.draw.arc(surf, (*P.DUST, 90), ring_rect, math.pi * 1.02, math.tau * 0.98, 3)
+
+    # Rim light on the lit limb.
+    pygame.draw.arc(surf, (*P.CYAN[4], 180), (pad, pad, radius * 2, radius * 2), 1.45, 3.55, 1)
+    pygame.draw.arc(surf, (*P.AMBER[5], 120), (pad, pad, radius * 2, radius * 2), 3.45, 4.15, 1)
+
+    # Ring (front half over the body).
+    pygame.draw.arc(surf, (*P.STEEL[5], 180), ring_rect, math.pi, math.tau, 2)
+    pygame.draw.arc(surf, (*P.CYAN[3], 130), (pad - 4, cy - 10, radius * 2 + 8, 20), math.pi, math.tau, 1)
+
+    # A small moon catches the same key light.
+    mx = pad + int(radius * 1.42)
+    my = pad + int(radius * 0.42)
+    pygame.draw.circle(surf, (*P.STEEL[2], 60), (mx, my), max(2, radius // 12) + 1)
+    pygame.draw.circle(surf, P.STEEL[4], (mx, my), max(2, radius // 12))
+    pygame.draw.circle(surf, P.STEEL[6], (mx - 1, my - 1), max(1, radius // 26))
     return surf
 
 
@@ -860,17 +1099,42 @@ def build_beam() -> pygame.Surface:
     surf = _new(w, h)
     for y in range(h):
         t = y / h
-        base_alpha = 8 + 46 * t
+        base_alpha = 10 + 64 * t
         for x in range(w):
             d = abs(x - w / 2) / (w / 2)
             a = int(base_alpha * (1 - d) ** 2.6)
             if a > 0:
                 surf.set_at((x, y), (*S.AMBER, a))
-    # hot core
+    # hot core, with a white-hot filament brightening toward the beacon
     for y in range(0, h, 1):
         t = y / h
-        a = int(18 + 42 * t)
+        a = int(26 + 128 * t)
         pygame.draw.line(surf, (*S.AMBER_HOT, a), (w // 2 - 1, y), (w // 2 + 1, y))
+    for y in range(h // 3, h):
+        t = (y - h / 3) / (2 * h / 3)
+        surf.set_at((w // 2, y), (255, 252, 240, int(60 + 150 * t)))
+    return surf
+
+
+@lru_cache(maxsize=4)
+def build_grade(w: int = S.WIDTH, h: int = S.HEIGHT) -> pygame.Surface:
+    """Additive split-tone grade: cool space above, warm deck light below.
+
+    The values stay low (5-20 per channel) so the grade lifts the mids without
+    turning the black of space grey.  It is applied before the vignette and
+    after the threshold bloom.
+    """
+    surf = pygame.Surface((w, h))
+    for y in range(h):
+        t = y / max(1, h - 1)
+        # Cool indigo in the sky, a warm amber kiss near the colony line.
+        # The lift is deliberately stronger in the mids than in the shadows:
+        # the matching scene "punch" subtracts a flat value first, so black
+        # space stays black while ships, nebula and UI gain presence.
+        r = int(10 + 10 * t * t + 3 * t)
+        g = int(11 + 5 * t)
+        b = int(18 - 11 * t)
+        pygame.draw.line(surf, (min(255, r), min(255, g), min(255, b)), (0, y), (w, y))
     return surf
 
 
@@ -883,17 +1147,17 @@ def build_vignette(w: int = S.WIDTH, h: int = S.HEIGHT) -> pygame.Surface:
     for y in range(lh):
         for x in range(lw):
             d = math.hypot(x - cx, y - cy) / max_d
-            if d > 0.55:
-                a = int(90 * ((d - 0.55) / 0.45) ** 1.5)
+            if d > 0.66:
+                a = int(64 * ((d - 0.66) / 0.34) ** 1.45)
                 if a > 0:
-                    low.set_at((x, y), (0, 0, 0, min(120, a)))
+                    low.set_at((x, y), (0, 0, 0, min(72, a)))
     return pygame.transform.smoothscale(low, (w, h))
 
 
 def build_scanlines(w: int, h: int, step: int = 3) -> pygame.Surface:
     surf = _new(w, h)
     for y in range(0, h, step):
-        pygame.draw.line(surf, (0, 0, 0, 38), (0, y), (w, y))
+        pygame.draw.line(surf, (0, 0, 0, 18), (0, y), (w, y))
     return surf
 
 

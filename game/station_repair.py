@@ -366,7 +366,7 @@ class FocusRepair:
     # -- drawing -------------------------------------------------------
     def draw(self, surf: pygame.Surface, scene) -> None:
         dim = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
-        dim.fill((*S.VOID, 120 + int(70 * self.intro)))
+        dim.fill((*S.VOID, 64 + int(38 * self.intro)))
         surf.blit(dim, (0, 0))
 
         sx, sy = scene.fx.shake.offset

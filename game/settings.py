@@ -1,6 +1,8 @@
 """Global configuration: resolution, palette, gameplay tuning."""
 from __future__ import annotations
 
+from . import palette as P
+
 # --- Display ---------------------------------------------------------------
 WIDTH = 640
 HEIGHT = 360
@@ -22,38 +24,40 @@ STATION_VIEW_H = 216
 WORLD_SCALE = WIDTH / STATION_VIEW_W
 
 # --- Palette ---------------------------------------------------------------
-VOID = (8, 6, 20)
-DEEP = (14, 12, 34)
-DUSK = (26, 20, 54)
-NEBULA_A = (46, 30, 82)
-NEBULA_B = (22, 54, 88)
-NEBULA_C = (58, 24, 72)
+# Single source of truth: the ramps live in ``game.palette``.  These aliases
+# keep the older modules working while every colour still comes from a ramp.
+VOID = P.VOID[0]
+DEEP = P.VOID[1]
+DUSK = P.VOID[2]
+NEBULA_A = P.VIOLET[3]
+NEBULA_B = P.TEAL[3]
+NEBULA_C = P.MAGENTA[2]
 
 STAR = (214, 232, 255)
 STAR_DIM = (120, 142, 190)
 STAR_WARM = (255, 226, 178)
 
-CYAN = (92, 228, 255)
-CYAN_DIM = (40, 116, 150)
-CYAN_DARK = (18, 52, 74)
+CYAN = P.CYAN[4]
+CYAN_DIM = P.CYAN[2]
+CYAN_DARK = P.CYAN[0]
 
-AMBER = (255, 186, 74)
-AMBER_HOT = (255, 242, 196)
-AMBER_DIM = (168, 104, 36)
+AMBER = P.AMBER[4]
+AMBER_HOT = P.AMBER[6]
+AMBER_DIM = P.AMBER[3]
 
-MAGENTA = (255, 92, 158)
-MAGENTA_DIM = (150, 44, 104)
+MAGENTA = P.MAGENTA[4]
+MAGENTA_DIM = P.MAGENTA[3]
 
-RED = (236, 66, 84)
-RED_DIM = (128, 34, 52)
+RED = P.RED[4]
+RED_DIM = P.RED[2]
 
-GREEN = (126, 242, 166)
-GREEN_DIM = (48, 130, 92)
+GREEN = P.GREEN[4]
+GREEN_DIM = P.GREEN[2]
 
-STEEL = (176, 190, 222)
-STEEL_MID = (112, 126, 160)
-STEEL_DARK = (62, 72, 102)
-INK = (18, 16, 30)
+STEEL = P.STEEL[4]
+STEEL_MID = P.STEEL[3]
+STEEL_DARK = P.STEEL[2]
+INK = (9, 11, 22)
 
 WHITE = (246, 250, 255)
 

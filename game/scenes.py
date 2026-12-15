@@ -59,9 +59,9 @@ def panel(surf: pygame.Surface, rect, alpha=170, border=S.CYAN_DIM, fill=S.VOID)
     return r
 
 
-def chamfer_panel(surf: pygame.Surface, rect, fill=S.VOID, alpha=180, border=S.CYAN_DARK,
+def chamfer_panel(surf: pygame.Surface, rect, fill=S.VOID, alpha=214, border=S.CYAN_DARK,
                   cut=3, accent=None) -> pygame.Rect:
-    """Dark HUD plate with clipped corners and a thin glowing top edge."""
+    """Dark HUD plate with clipped corners, a drop shadow and a lit top edge."""
     r = pygame.Rect(rect)
     cut = min(cut, r.width // 2, r.height // 2)
     pts = [
@@ -69,15 +69,28 @@ def chamfer_panel(surf: pygame.Surface, rect, fill=S.VOID, alpha=180, border=S.C
         (r.right, r.bottom - cut), (r.right - cut, r.bottom),
         (r.x + cut, r.bottom), (r.x, r.bottom - cut), (r.x, r.y + cut),
     ]
+    # Soft drop shadow keeps the plate readable over bright colony lights.
+    shadow = pygame.Surface((r.width + 4, r.height + 4), pygame.SRCALPHA)
+    local_pts = [(px - r.x + 2, py - r.y + 2) for px, py in pts]
+    pygame.draw.polygon(shadow, (0, 0, 0, 110), local_pts)
+    surf.blit(shadow, (r.x - 2, r.y - 2))
     box = pygame.Surface(r.size, pygame.SRCALPHA)
     local = [(px - r.x, py - r.y) for px, py in pts]
     pygame.draw.polygon(box, (*fill, alpha), local)
     surf.blit(box, r.topleft)
-    pygame.draw.lines(surf, border, True, pts, 1)
+    pygame.draw.lines(surf, border, True, pts, 2)
+    # Inner top highlight: a single cool pixel line reads as a lit bevel.
+    pygame.draw.line(surf, S.CYAN_DARK, (r.x + cut + 2, r.y + 1),
+                     (r.right - cut - 2, r.y + 1), 1)
     if accent is not None:
         pygame.draw.line(surf, accent, (r.x + cut + 2, r.y), (r.right - cut - 2, r.y), 1)
-        for cx, cy in ((r.x + 1, r.y + cut + 1), (r.right - 2, r.bottom - cut - 2)):
+        for cx, cy, dx, dy in (
+            (r.x + 1, r.y + cut + 1, 1, 1),
+            (r.right - 2, r.bottom - cut - 2, -1, -1),
+        ):
             surf.fill(accent, (cx, cy, 1, 1))
+            surf.fill(accent, (cx + dx, cy, 1, 1))
+            surf.fill(accent, (cx, cy + dy, 1, 1))
     return r
 
 
@@ -194,8 +207,8 @@ def draw_background(surf, sky, planet, colony, beam, t, planet_x=480, planet_y=1
     beam.set_alpha(int(max(0, min(255, beam_alpha * pulse))))
     bx = S.WIDTH // 2 - beam.get_width() // 2
     surf.blit(beam, (bx, 0))
-    art.blit_glow(surf, S.WIDTH / 2, S.GROUND_Y - 12, 30, S.AMBER, 44 + int(20 * pulse))
-    art.blit_glow(surf, S.WIDTH / 2, S.GROUND_Y - 14, 12, S.AMBER_HOT, 70 + int(30 * pulse))
+    art.blit_glow(surf, S.WIDTH / 2, S.GROUND_Y - 12, 48, S.AMBER, 74 + int(28 * pulse))
+    art.blit_glow(surf, S.WIDTH / 2, S.GROUND_Y - 14, 18, S.AMBER_HOT, 130 + int(50 * pulse))
     surf.blit(colony, (0, S.HEIGHT - colony.get_height()))
 
 
@@ -227,7 +240,7 @@ class Scene:
 class TitleScene(Scene):
     def __init__(self, app):
         super().__init__(app)
-        self.sky = art.build_sky(S.NEBULA_A, seed=5)
+        self.sky = art.build_sky(S.NEBULA_A, seed=5, clear_center=True)
         self.planet = art.planet_sprite(38)
         self.colony = art.build_colony()
         self.beam = art.build_beam()
@@ -235,6 +248,7 @@ class TitleScene(Scene):
         self.meteors = [self._new_meteor() for _ in range(5)]
         self.ship_x = -50.0
         self.ship_y = 160.0
+        self.punch = 9
         self.help_open = False
         self.selected = 0
         self.blink = 0.0
@@ -459,7 +473,7 @@ class DialogueScene(Scene):
         draw_background(surf, self.sky, self.planet, self.colony, self.beam, self.t, 486, 10, 80)
         self.stars.draw(surf, self.t)
         shade = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
-        shade.fill((*S.VOID, 90))
+        shade.fill((*S.VOID, 44))
         surf.blit(shade, (0, 0))
 
         top_h = 26
@@ -494,8 +508,8 @@ class CutsceneScene(DialogueScene):
         self.shot = shot
         self.fx = Fx()
         self.line_t = 0.0
-        self.scanlines = art.build_scanlines(S.WIDTH, S.HEIGHT, 2)
-        self.scanlines.set_alpha(85)
+        self.scanlines = art.build_scanlines(S.WIDTH, S.HEIGHT, 3)
+        self.scanlines.set_alpha(26)
         self.flash_t = 0.0
 
     # -- flow ----------------------------------------------------------
@@ -581,8 +595,16 @@ class CutsceneScene(DialogueScene):
     def _draw_stage(self, surf, shot):
         t = self.t
         cx = S.WIDTH // 2
+
+        def backdrop(alpha: int) -> None:
+            """Nebula underlay plus a dark wash: colour without losing mood."""
+            surf.blit(self.sky, (0, 0))
+            shade = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
+            shade.fill((5, 7, 16, alpha))
+            surf.blit(shade, (0, 0))
+
         if shot == "silence":
-            surf.fill(S.VOID)
+            backdrop(150)
             self.stars.draw(surf, t)
             surf.blit(self.colony, (0, S.HEIGHT - self.colony.get_height()))
             pygame.draw.rect(surf, S.RED_DIM, (0, 0, S.WIDTH, 3))
@@ -590,7 +612,7 @@ class CutsceneScene(DialogueScene):
             return
 
         if shot == "beacon":
-            surf.fill(S.VOID)
+            backdrop(170)
             self.stars.draw(surf, t)
             self.beam.set_alpha(210)
             surf.blit(self.beam, (cx - self.beam.get_width() // 2, 0))
@@ -660,7 +682,7 @@ class CutsceneScene(DialogueScene):
                 pygame.draw.circle(surf, S.MAGENTA_DIM, (int(x), int(y)), 1)
 
         elif shot == "archive":
-            surf.fill(S.VOID)
+            backdrop(176)
             self.stars.draw(surf, t)
             for i, r in enumerate((50, 83, 122, 167)):
                 pygame.draw.circle(surf, S.CYAN_DARK if i % 2 else S.NEBULA_B,
@@ -778,6 +800,10 @@ class PlayScene(Scene):
             for _ in range(24)
         ]
         self.stars = Starfield(seed=60 + level.index, density=level.stars)
+        # Slight shadow crush separates deep space from the nebula; bloom is
+        # applied after it so highlights stay bright.
+        self.punch = 25 if level.index == 12 else 21
+        self.bloom = 64
         self.fx = Fx()
         self.player = Player()
         # Late watches get a slightly tougher hull so a single mistake in a
@@ -1395,7 +1421,7 @@ class PlayScene(Scene):
         relay_x = 350 + (self.level.index * 23) % 48 - parallax * 0.018 + math.sin(self.t * 0.23) * 4
         draw_background(
             world, self.sky, self.planet, self.colony, self.beam, self.t,
-            int(548 - parallax * 0.03), 70, 122,
+            int(548 - parallax * 0.03), 70, 150,
             relay=self.relay, relay_x=relay_x, relay_y=self.relay_y,
             relay_accent=self.level.accent,
         )

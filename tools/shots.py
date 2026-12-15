@@ -35,7 +35,7 @@ def prepare_app() -> app_mod.App:
 def save(app, out, name, scale=3):
     path = os.path.join(out, name)
     app.scene.draw(app.canvas)
-    app.canvas.blit(app.vignette, (0, 0))
+    app._postprocess()
     big = pygame.transform.scale(app.canvas, (S.WIDTH * scale, S.HEIGHT * scale))
     pygame.image.save(big, path)
     print("saved", path)
@@ -90,9 +90,14 @@ def shot_cutscene_stage(app, out, name, shot, title, subtitle, line_index=1):
         title=title, subtitle=subtitle, shot=shot,
     )
     scene.on_enter()
+    # Let the entrance flash and sparks settle so the shot is captured in its
+    # steady state, matching a real cutscene a moment after it opens.
+    for _ in range(20):
+        scene.update(1 / 60)
     scene.index = line_index
     scene.revealed = 999
     scene.t = 3.0
+    scene.fx.flash = 0.0
     app.scene = scene
     save(app, out, name)
 

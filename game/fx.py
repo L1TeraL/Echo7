@@ -144,9 +144,11 @@ class Starfield:
         # the same 5/3 world-scale factor to preserve crossing time.
         k = S.WORLD_SCALE
         specs = [
-            (40, 5.0 * k, 1, S.STAR_DIM),
-            (58, 12.0 * k, 1, S.STAR),
-            (36, 24.0 * k, 2, S.STAR),
+            (70, 5.0 * k, 1, S.STAR_DIM),
+            (90, 12.0 * k, 1, S.STAR),
+            (44, 24.0 * k, 2, S.STAR),
+            (26, 32.0 * k, 1, S.STAR_WARM),
+            (12, 36.0 * k, 2, S.STAR_WARM),
         ]
         for count, speed, size, color in specs:
             stars = []

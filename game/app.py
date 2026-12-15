@@ -17,6 +17,27 @@ from .audio import Audio
 from .waves import LEVEL_BY_INDEX
 
 
+def fit_integer_window_size(desktop_w: int, desktop_h: int) -> tuple[int, int]:
+    """Pick the largest whole-number pixel scale that fits the desktop.
+
+    A fractional scale (for example 2.7x) makes one source pixel occupy a
+    different number of screen pixels from frame to frame, which shows up as
+    shimmering edges.  The HD-pixel look depends on a stable grid, so the
+    default window is always an integer multiple of 640x360.
+    """
+    try:
+        dw, dh = int(desktop_w), int(desktop_h)
+    except (TypeError, ValueError):
+        return S.WIDTH * S.DEFAULT_SCALE, S.HEIGHT * S.DEFAULT_SCALE
+    if dw <= 0 or dh <= 0:
+        return S.WIDTH * S.DEFAULT_SCALE, S.HEIGHT * S.DEFAULT_SCALE
+    usable_w = int(dw * 0.96)
+    usable_h = int(dh * 0.94)
+    scale = min(usable_w // S.WIDTH, usable_h // S.HEIGHT)
+    scale = max(1, scale)
+    return S.WIDTH * scale, S.HEIGHT * scale
+
+
 def compute_initial_window_size(desktop_w: int, desktop_h: int) -> tuple[int, int]:
     """Pick a centred 16:9 window that fills most of the desktop.
 
@@ -128,6 +149,7 @@ class App:
         fullscreen: bool = False,
         headless: bool = False,
         save_path: str | None = None,
+        pixel_perfect: bool = False,
     ):
         # Ask SDL to centre the window on the primary monitor before the
         # video subsystem is initialised.  Failure to honour this is harmless.
@@ -135,6 +157,7 @@ class App:
         pygame.init()
         pygame.display.set_caption(S.TITLE)
         self.headless = headless
+        self.pixel_perfect = bool(pixel_perfect)
         self._explicit_scale = scale is not None
         if scale is not None:
             self.scale = max(1, int(scale))
@@ -144,6 +167,9 @@ class App:
             desktop = self._desktop_size()
             if desktop is None:
                 self._windowed_size = (S.WIDTH * S.DEFAULT_SCALE, S.HEIGHT * S.DEFAULT_SCALE)
+            elif self.pixel_perfect:
+                self._windowed_size = fit_integer_window_size(*desktop)
+                self.scale = self._windowed_size[0] // S.WIDTH
             else:
                 self._windowed_size = compute_initial_window_size(*desktop)
         self.fullscreen = fullscreen
@@ -170,8 +196,10 @@ class App:
         self.fps_visible = False
         self._cursor_visible = True
         self.vignette = art.build_vignette()
+        self.grade = art.build_grade()
         self.scanlines: pygame.Surface | None = None
         self._scan_size = (0, 0)
+        self.scanlines_on = False
         self.scene = scenes.TitleScene(self)
         self.scene.on_enter()
 
@@ -200,13 +228,20 @@ class App:
         flags = pygame.RESIZABLE
         if self.fullscreen:
             flags |= pygame.FULLSCREEN
-        size = self._windowed_size
+            # Fullscreen should use the native desktop mode so an integer
+            # pixel scale can fill it (3x on 1080p, 4x on 1440p).
+            desktop = self._desktop_size()
+            size = desktop if desktop else self._windowed_size
+        else:
+            size = self._windowed_size
         return pygame.display.set_mode(size, flags)
 
     def _compute_view(self, w: int, h: int) -> tuple[int, int, int, int, float]:
         scale = min(w / S.WIDTH, h / S.HEIGHT)
         if scale <= 0:
             scale = 1.0
+        if self.pixel_perfect and scale >= 1.0:
+            scale = float(int(scale))
         view_w = max(1, round(S.WIDTH * scale))
         view_h = max(1, round(S.HEIGHT * scale))
         ox = (w - view_w) // 2
@@ -314,6 +349,11 @@ class App:
             if event.key == pygame.K_F3:
                 self.fps_visible = not self.fps_visible
                 return
+            if event.key == pygame.K_F4:
+                self.scanlines_on = not self.scanlines_on
+                self.toast = "СКАН-ЛИНИИ ВКЛ" if self.scanlines_on else "СКАН-ЛИНИИ ВЫКЛ"
+                self.toast_t = 1.2
+                return
             if event.key == pygame.K_F2:
                 self.open_level_select()
                 return
@@ -381,27 +421,53 @@ class App:
         self.window.fill((0, 0, 0))
         scaled = pygame.transform.scale(self.canvas, (view_w, view_h))
         self.window.blit(scaled, (ox, oy))
-        self.window.blit(self._scanlines_for((view_w, view_h)), (ox, oy))
+        if self.scanlines_on:
+            self.window.blit(self._scanlines_for((view_w, view_h)), (ox, oy))
         pygame.display.flip()
 
     def _postprocess(self) -> None:
+        # Tone first, then bloom: the shadow crush runs before the threshold
+        # pass, so the glow is added on top of the darkened frame instead of
+        # being clipped by it.  Deep blacks stay black, highlights stay hot.
+        self.canvas.blit(self.grade, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+        punch = int(getattr(self.scene, "punch", 0))
+        if punch > 0:
+            self.canvas.fill((punch, punch, punch), special_flags=pygame.BLEND_RGB_SUB)
         self._apply_bloom()
         self.canvas.blit(self.vignette, (0, 0))
 
     def _apply_bloom(self) -> None:
-        # cheap bloom: blur a downscale and add it back
-        small = pygame.transform.smoothscale(self.canvas, (S.WIDTH // 3, S.HEIGHT // 3))
-        bloom = pygame.transform.smoothscale(small, (S.WIDTH, S.HEIGHT))
+        """Threshold bloom: only pixels brighter than the cutoff glow.
+
+        The old version blurred the whole frame, which lifted the blacks and
+        flattened the contrast.  Subtracting a threshold first keeps deep space
+        black while muzzle flashes, engines, stars and HUD accents still bloom.
+        Two radii give a tight core plus a soft halo.
+        """
         strength = int(getattr(self.scene, "bloom", 58))
         strength = max(0, min(110, strength))
-        bloom.fill((strength, strength, strength), special_flags=pygame.BLEND_RGB_MULT)
-        self.canvas.blit(bloom, (0, 0), special_flags=pygame.BLEND_ADD)
+        if strength <= 0:
+            return
+        threshold = 118
+        bright = self.canvas.copy()
+        bright.fill((threshold, threshold, threshold), special_flags=pygame.BLEND_RGB_SUB)
+        small = pygame.transform.smoothscale(
+            bright, (max(1, S.WIDTH // 3), max(1, S.HEIGHT // 3))
+        )
+        near = pygame.transform.smoothscale(small, (S.WIDTH, S.HEIGHT))
+        tiny = pygame.transform.smoothscale(
+            bright, (max(1, S.WIDTH // 12), max(1, S.HEIGHT // 12))
+        )
+        far = pygame.transform.smoothscale(tiny, (S.WIDTH, S.HEIGHT))
+        near.fill((int(strength * 0.95),) * 3, special_flags=pygame.BLEND_RGB_MULT)
+        far.fill((int(strength * 0.75),) * 3, special_flags=pygame.BLEND_RGB_MULT)
+        self.canvas.blit(near, (0, 0), special_flags=pygame.BLEND_ADD)
+        self.canvas.blit(far, (0, 0), special_flags=pygame.BLEND_ADD)
 
     def capture(self, path: str, scale: int = 3) -> None:
         """Render the current scene to a PNG (used by the screenshot tool)."""
         self.scene.draw(self.canvas)
-        self._apply_bloom()
-        self.canvas.blit(self.vignette, (0, 0))
+        self._postprocess()
         big = pygame.transform.scale(self.canvas, (S.WIDTH * scale, S.HEIGHT * scale))
         pygame.image.save(big, path)
 
@@ -661,6 +727,11 @@ def main(argv: list[str] | None = None) -> None:
     )
     parser.add_argument("--fullscreen", action="store_true")
     parser.add_argument("--headless", action="store_true")
+    parser.add_argument(
+        "--soft-fit",
+        action="store_true",
+        help="дробный масштаб на всё окно (может давать дрожание пикселей)",
+    )
     parser.add_argument("--frames", type=int, default=None, help="quit after N frames (CI)")
     parser.add_argument("--skip-menu", action="store_true", help="jump straight into watch 1")
     args = parser.parse_args(argv)
@@ -681,6 +752,7 @@ def main(argv: list[str] | None = None) -> None:
         fullscreen=args.fullscreen,
         headless=args.headless,
         save_path=save_path,
+        pixel_perfect=not args.soft_fit,
     )
     if args.skip_menu:
         from . import scenes

@@ -54,7 +54,7 @@ def _shade(color, amount: int):
     return tuple(max(0, min(255, c + amount)) for c in color)
 
 
-def hud_panel(surf: pygame.Surface, rect, fill=S.VOID, alpha=200, border=S.CYAN_DIM,
+def hud_panel(surf: pygame.Surface, rect, fill=S.VOID, alpha=224, border=S.CYAN_DIM,
               cut=4, accent=None) -> pygame.Rect:
     """Chamfered corner panel used by the station HUD and overlays."""
     r = pygame.Rect(rect)
@@ -64,14 +64,27 @@ def hud_panel(surf: pygame.Surface, rect, fill=S.VOID, alpha=200, border=S.CYAN_
         (r.right, r.bottom - cut), (r.right - cut, r.bottom),
         (r.x + cut, r.bottom), (r.x, r.bottom - cut), (r.x, r.y + cut),
     ]
+    shadow = pygame.Surface((r.width + 4, r.height + 4), pygame.SRCALPHA)
+    pygame.draw.polygon(
+        shadow, (0, 0, 0, 110),
+        [(px - r.x + 2, py - r.y + 2) for px, py in pts],
+    )
+    surf.blit(shadow, (r.x - 2, r.y - 2))
     box = pygame.Surface(r.size, pygame.SRCALPHA)
     pygame.draw.polygon(box, (*fill, alpha), [(px - r.x, py - r.y) for px, py in pts])
     surf.blit(box, r.topleft)
-    pygame.draw.lines(surf, border, True, pts, 1)
+    pygame.draw.lines(surf, border, True, pts, 2)
+    pygame.draw.line(surf, S.CYAN_DARK, (r.x + cut + 2, r.y + 1),
+                     (r.right - cut - 2, r.y + 1), 1)
     if accent is not None:
         pygame.draw.line(surf, accent, (r.x + cut + 2, r.y), (r.right - cut - 2, r.y), 1)
-        surf.fill(accent, (r.x + 1, r.y + cut + 1, 1, 1))
-        surf.fill(accent, (r.right - 2, r.bottom - cut - 2, 1, 1))
+        for cx, cy, dx, dy in (
+            (r.x + 1, r.y + cut + 1, 1, 1),
+            (r.right - 2, r.bottom - cut - 2, -1, -1),
+        ):
+            surf.fill(accent, (cx, cy, 1, 1))
+            surf.fill(accent, (cx + dx, cy, 1, 1))
+            surf.fill(accent, (cx, cy + dy, 1, 1))
     return r
 
 
@@ -126,7 +139,7 @@ def _floor_detail(surf: pygame.Surface, inner: pygame.Rect, floor, accent,
     # hazard strip near the bottom wall
     y = inner.bottom - 7
     for x in range(inner.x, inner.right, 12):
-        col = S.AMBER_DIM if (x // 12) % 2 == 0 else S.INK
+        col = S.AMBER if (x // 12) % 2 == 0 else S.INK
         pygame.draw.polygon(surf, col, [(x, y + 6), (x + 6, y), (x + 10, y), (x + 4, y + 6)])
     # accent floor marks
     pygame.draw.line(surf, accent, (inner.x + 8, inner.bottom - 12), (inner.x + 8 + inner.width // 3, inner.bottom - 12), 1)
@@ -222,6 +235,14 @@ def _wall_detail(surf, rect, inner, wall, accent, day, room_id) -> None:
     pygame.draw.line(surf, _shade(wall, -18), (face.x, face.bottom - 3), (face.right - 1, face.bottom - 3), 1)
     # accent strip along the base, broken at regular panel seams
     pygame.draw.line(surf, accent, (face.x, face.y + 2), (face.right - 1, face.y + 2), 1)
+    # warm service segments and a red emergency light: two more colour
+    # families inside the cyan room.
+    for x in range(face.x + 8, face.right - 20, 72):
+        pygame.draw.line(surf, S.AMBER, (x, face.y + 2), (x + 18, face.y + 2), 1)
+        surf.fill(S.AMBER_HOT, (x + 8, face.y + 2, 3, 1))
+    for x in range(face.x + 44, face.right - 20, 144):
+        art.blit_glow(surf, x, face.y + 1, 10, S.RED, 46)
+        surf.fill(S.RED, (x - 1, face.y + 1, 3, 2))
     for x in range(inner.x + 44, inner.right - 8, 44):
         pygame.draw.line(surf, _shade(wall, -14), (x, face.y + 3), (x, face.bottom - 3), 1)
         surf.fill(_shade(wall, 30), (x - 10, face.y + 5, 2, 2))
@@ -254,16 +275,27 @@ def _wall_detail(surf, rect, inner, wall, accent, day, room_id) -> None:
         for y in range(rect.y + WALL + 12, inner.bottom - 12, 48):
             surf.fill(_shade(wall, 18), (side_x, y, 1, 12))
 
-    # lamps on the top wall: fixture, glow and a faint floor reflection
-    for x in range(inner.x + 34, inner.right - 20, 76):
-        art.blit_glow(surf, x, rect.y + WALL + 4, 16, accent, 34)
+    # lamps on the top wall: fixture, glow and a faint floor reflection.
+    # Every third lamp is a warm work light, so a cyan room still has amber
+    # pools and the palette never collapses into one hue family.
+    for index, x in enumerate(range(inner.x + 34, inner.right - 20, 76)):
+        lamp = S.AMBER if index % 3 == 1 else accent
+        art.blit_glow(surf, x, rect.y + WALL + 4, 18, lamp, 42)
         pygame.draw.rect(surf, S.INK, (x - 6, rect.y + WALL - 3, 12, 4))
         pygame.draw.rect(surf, S.STEEL_DARK, (x - 5, rect.y + WALL - 2, 10, 3))
-        pygame.draw.rect(surf, accent, (x - 3, rect.y + WALL - 1, 6, 1))
-        surf.fill(S.WHITE if _hash(x, day) % 3 else accent, (x - 1, rect.y + WALL - 2, 2, 1))
-        pool = pygame.Surface((44, 10), pygame.SRCALPHA)
-        pygame.draw.ellipse(pool, (*accent, 12), (0, 0, 44, 10))
-        surf.blit(pool, (x - 22, inner.y + 38))
+        pygame.draw.rect(surf, lamp, (x - 3, rect.y + WALL - 1, 6, 1))
+        surf.fill(S.WHITE if _hash(x, day) % 3 else lamp, (x - 1, rect.y + WALL - 2, 2, 1))
+        pool = pygame.Surface((64, 16), pygame.SRCALPHA)
+        pygame.draw.ellipse(pool, (*lamp, 22), (0, 0, 64, 16))
+        surf.blit(pool, (x - 32, inner.y + 34))
+
+    # Warm service strip at the base of the wall: a cheap practical light
+    # that keeps the blue room from reading as a single monochrome block.
+    strip_y = inner.bottom - 1
+    pygame.draw.line(surf, S.AMBER_DIM, (inner.x + 6, strip_y), (inner.right - 6, strip_y), 1)
+    for x in range(inner.x + 28, inner.right - 20, 96):
+        art.blit_glow(surf, x, strip_y, 11, S.AMBER, 24)
+        surf.fill(S.AMBER_HOT, (x, strip_y, 2, 1))
 
     if room_id == "d":
         # bridge window: the colony and the beacon are always visible from here
@@ -295,6 +327,20 @@ def _wall_detail(surf, rect, inner, wall, accent, day, room_id) -> None:
 
 
 def _static_props(surf, inner, day, room_id, accent) -> None:
+    # Shared practicals: warm work lamps with a fixture, a short stand and a
+    # floor pool.  They keep the blue hull from collapsing into one hue
+    # family and give every room a warm anchor the eye can navigate by.
+    for i, lx in enumerate(range(inner.x + 40, inner.right - 26, 96)):
+        ly = inner.y + 40 + (i % 2) * 34
+        if ly > inner.bottom - 30:
+            continue
+        art.blit_glow(surf, lx, ly + 8, 46, S.AMBER, 128)
+        pygame.draw.line(surf, S.STEEL_DARK, (lx, ly + 1), (lx, ly + 13), 1)
+        pygame.draw.ellipse(surf, S.STEEL_DARK, (lx - 4, ly + 12, 9, 3))
+        pygame.draw.rect(surf, S.INK, (lx - 5, ly - 3, 11, 5))
+        pygame.draw.rect(surf, S.AMBER_DIM, (lx - 4, ly - 2, 9, 3))
+        surf.fill(S.AMBER_HOT, (lx - 2, ly - 1, 4, 1))
+
     if room_id == "a":
         if day == 3:
             # corridor: floor stripe, lockers and cable trays
@@ -324,17 +370,25 @@ def _static_props(surf, inner, day, room_id, accent) -> None:
             # cargo bay: floor markings and a couple of bolted containers
             for i in range(3):
                 x = inner.x + 18 + i * 70
-                pygame.draw.rect(surf, _shade(S.STEEL_DARK, 8), (x, inner.bottom - 42, 30, 22))
-                pygame.draw.rect(surf, S.STEEL_DARK, (x, inner.bottom - 42, 30, 22), 1)
-                pygame.draw.line(surf, accent, (x + 4, inner.bottom - 32), (x + 26, inner.bottom - 32), 1)
+                body = (78, 46, 18) if i % 2 == 0 else (60, 36, 16)
+                pygame.draw.rect(surf, body, (x, inner.bottom - 42, 30, 22))
+                pygame.draw.rect(surf, S.AMBER_DIM, (x, inner.bottom - 42, 30, 22), 1)
+                pygame.draw.rect(surf, _shade(body, 18), (x + 2, inner.bottom - 40, 26, 2))
+                pygame.draw.line(surf, S.AMBER, (x + 4, inner.bottom - 32), (x + 26, inner.bottom - 32), 1)
+                surf.fill(S.AMBER_HOT, (x + 6, inner.bottom - 28, 2, 2))
             pygame.draw.rect(surf, S.AMBER_DIM, (inner.x + 8, inner.y + 38, 3, 28))
     elif room_id == "b":
         if day == 1:
-            # solar bay: floor rails where the panels are mounted
+            # solar bay: floor rails where the panels are mounted, each on a
+            # rust-amber insulated pad so the bay has a warm counterpoint.
             for i in range(3):
                 x = inner.x + 34 + i * 88
+                pygame.draw.rect(surf, (92, 52, 16), (x - 6, inner.y + 30, 56, 44))
+                pygame.draw.rect(surf, S.AMBER, (x - 6, inner.y + 30, 56, 44), 1)
+                for hx in range(x + 1, x + 46, 10):
+                    pygame.draw.line(surf, S.AMBER_DIM, (hx, inner.y + 68), (hx + 5, inner.y + 68), 1)
                 pygame.draw.rect(surf, S.STEEL_DARK, (x - 4, inner.y + 34, 52, 40), 1)
-                pygame.draw.line(surf, S.CYAN_DARK, (x, inner.y + 72), (x + 44, inner.y + 72), 1)
+                pygame.draw.line(surf, S.AMBER, (x, inner.y + 72), (x + 44, inner.y + 72), 1)
         elif day == 2:
             # turret bay: short mounts under the three sockets
             for i in range(3):
