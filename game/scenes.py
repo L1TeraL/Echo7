@@ -241,15 +241,13 @@ class TitleScene(Scene):
     def __init__(self, app):
         super().__init__(app)
         self.sky = art.dim_sprite(art.build_sky(S.NEBULA_A, seed=5, watch=True), 0.92)
-        self.planet = art.dim_sprite(art.planet_sprite(38), 0.55)
+        self.planet = art.dim_sprite(art.build_hero_planet(58), 0.88)
         self.colony = art.build_colony()
         self.beacon = art.build_beacon_tower()
         self.stars = Starfield(seed=7, density=0.9)
         # Title is a still night scene: no comets that could read as shots.
         self.stars.comets = []
         self.meteors = [self._new_meteor() for _ in range(3)]
-        self.ship_x = -50.0
-        self.ship_y = 160.0
         self.punch = 12
         self.help_open = False
         self.settings_open = False
@@ -359,10 +357,6 @@ class TitleScene(Scene):
             m["spin"] = (m["spin"] + dt * 0.8) % 16
             if m["y"] > S.HEIGHT + 20:
                 m.update(self._new_meteor())
-        self.ship_x += 57 * dt
-        if self.ship_x > S.WIDTH + 66:
-            self.ship_x = -66
-            self.ship_y = random.uniform(133, 217)
         self.blink = (self.blink + dt) % 1.0
 
     def draw(self, surf: pygame.Surface) -> None:
@@ -371,17 +365,13 @@ class TitleScene(Scene):
         surf.blit(self.sky, (0, 0))
         art.blit_glow(surf, S.WIDTH / 2, S.HEIGHT - 34, 200, S.AMBER, 14)
         self.stars.draw(surf, self.t)
-        surf.blit(self.planet, (480, 8))
+        surf.blit(self.planet, (468, 0))
         surf.blit(self.colony, (0, S.HEIGHT - self.colony.get_height()))
+        art.draw_docked_ship(surf, 448, 330, self.t)
         art.draw_beacon(surf, self.t, S.WIDTH / 2, S.HEIGHT - 4, self.beacon)
         for m in self.meteors:
             spr = art.meteor_sprite(m["size"], m["variant"], int(m["spin"]))
             surf.blit(spr, (int(m["x"]), int(m["y"])))
-        # passing ship
-        ship_spr = art.ship(0)
-        surf.blit(ship_spr, (int(self.ship_x), int(self.ship_y)))
-        art.draw_engine(surf, self.ship_x + ship_spr.get_width() // 2,
-                        self.ship_y + ship_spr.get_height() - 3, self.t, 1.0)
         art.draw_foreground(surf, self.t, alpha_scale=0.95)
 
         # logo glow

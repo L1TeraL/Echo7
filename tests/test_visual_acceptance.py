@@ -131,6 +131,39 @@ def test_title_scene_uses_dark_beacon_backdrop(app) -> None:
     assert total / n < 32
 
 
+def test_title_beacon_beam_foot_is_pinned_to_the_lamp() -> None:
+    for shear in (-4, 4):
+        cone = art._beacon_cone(140, 40, shear)
+        origin = 40 + abs(shear)
+
+        def centre(y: int) -> float:
+            xs = [x for x in range(cone.get_width()) if any(cone.get_at((x, y))[:3])]
+            return sum(xs) / len(xs)
+
+        # The foot never drifts: only the top leans by `shear` pixels.
+        assert abs(centre(cone.get_height() - 1) - origin) <= 1.0
+        assert abs(centre(0) - (origin + shear)) <= 1.0
+
+    core = art._beacon_cone(140, 46, 0)
+    mid = core.get_at((46, 70))
+    foot = core.get_at((46, 139))
+    assert min(mid[:3]) > 150          # hot white core in the middle of the shaft
+    assert sum(mid[:3]) > sum(foot[:3])  # not just a bulb glow at the lamp
+
+
+def test_title_scene_has_hero_planet_and_docked_ship(app) -> None:
+    scene = scenes.TitleScene(app)
+    # A large, detailed world, but one that leaves the frame breathing room.
+    assert 150 <= scene.planet.get_width() <= 260
+    # The passing ship is gone; the only ship is docked on the colony pad.
+    assert not hasattr(scene, "ship_x")
+    surf = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
+    surf.fill((0, 0, 0, 0))
+    art.draw_docked_ship(surf, 448, 330, 1.0)
+    assert surf.get_at((448, 300))[3] > 0      # hull above the pad
+    assert surf.get_at((448, 329))[3] > 0      # pad under it
+
+
 def test_play_scene_uses_clean_watch_backdrop(app) -> None:
     scene = scenes.PlayScene(app, LEVEL_BY_INDEX[8])
     assert scene.far_haze is None
