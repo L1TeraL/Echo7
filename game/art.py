@@ -905,9 +905,9 @@ def build_sky(accent: tuple[int, int, int] = S.NEBULA_A, seed: int = 1,
     The nebula is generated at 160x90 and smoothly enlarged, so it stays
     cheap while the starfield, planet and foreground keep the pixel grid.
     ``watch=True`` builds a calmer, much darker variant for the night watches:
-    the nebula keeps its teal/violet colour families but stays well below
-    gameplay objects in brightness, with no hot cores, hero-star halos, sun
-    or bright galactic streak competing with meteors, enemies and bullets.
+    deep blue space with deep-violet clouds, deliberately low-contrast and
+    with no hot cores, hero-star halos, sun or bright galactic streak
+    competing with meteors, enemies and bullets.
     """
     lw, lh = 160, 90
     clouds = _fbm_grid(lw, lh, seed, octaves=5, cells=3)
@@ -917,7 +917,12 @@ def build_sky(accent: tuple[int, int, int] = S.NEBULA_A, seed: int = 1,
 
     for y in range(lh):
         ty = y / (lh - 1)
-        if ty < 0.55:
+        if watch:
+            if ty < 0.55:
+                base = P.mix(P.WATCH_SKY_TOP, P.WATCH_SKY_MID, ty / 0.55)
+            else:
+                base = P.mix(P.WATCH_SKY_MID, P.WATCH_SKY_BOTTOM, (ty - 0.55) / 0.45)
+        elif ty < 0.55:
             base = P.mix(P.SKY_TOP, P.SKY_MID, ty / 0.55)
         else:
             base = P.mix(P.SKY_MID, P.SKY_BOTTOM, (ty - 0.55) / 0.45)
@@ -928,21 +933,22 @@ def build_sky(accent: tuple[int, int, int] = S.NEBULA_A, seed: int = 1,
             # Diagonal galactic band: the nebula is thickest across the frame.
             band = 1.0 - min(1.0, abs(ty - 0.42 - 0.18 * (tx - 0.5)) * 2.4)
             mask = _smoothstep((a - 0.22) / 0.52) * (0.30 + 0.70 * band)
-            # Keep teal and violet as distinct cloud families instead of
-            # averaging them into a single desaturated blue.  A hard selector
-            # gives each patch one hue; only the borders blend.
-            hue_sel = _smoothstep((b - 0.46) / 0.07)
-            color = P.mix(P.NEBULA_VIOLET, P.NEBULA_TEAL, hue_sel)
-            color = P.mix(color, accent, 0.04 + 0.07 * accent_mix)
-            if ty > 0.66:
-                color = P.mix(color, P.NEBULA_WARM, (ty - 0.66) / 0.34 * 0.55)
             if watch:
-                # Calm playfield: slightly lower-contrast clouds with the same
-                # teal/violet families.  Brightness stays below actors, and
-                # the hot cores, flares and streak are skipped below.
-                col = P.mix(base, color, mask * 0.94)
-                col = (int(col[0] * 0.96), int(col[1] * 0.96), int(col[2] * 0.96))
+                # Deep blue space with deep-violet clouds, straight from the
+                # palette.  Low mask strength keeps the backdrop soft and
+                # low-contrast, so meteors, ships and bullets stay dominant.
+                hue_sel = _smoothstep((b - 0.48) / 0.10)
+                color = P.mix(P.WATCH_VIOLET, P.WATCH_BLUE, hue_sel)
+                col = P.mix(base, color, mask * 0.58)
             else:
+                # Keep teal and violet as distinct cloud families instead of
+                # averaging them into a single desaturated blue.  A hard
+                # selector gives each patch one hue; only the borders blend.
+                hue_sel = _smoothstep((b - 0.46) / 0.07)
+                color = P.mix(P.NEBULA_VIOLET, P.NEBULA_TEAL, hue_sel)
+                color = P.mix(color, accent, 0.04 + 0.07 * accent_mix)
+                if ty > 0.66:
+                    color = P.mix(color, P.NEBULA_WARM, (ty - 0.66) / 0.34 * 0.55)
                 col = P.mix(base, color, mask * 0.97)
             # Dark dust lanes carve depth through the bright clouds.
             dust = _smoothstep((b - 0.56) / 0.30) * band
@@ -980,51 +986,65 @@ def build_sky(accent: tuple[int, int, int] = S.NEBULA_A, seed: int = 1,
                 # the brightest cloud lanes into genuine highlights.
                 v = halo * (7 if watch else 15) + (0 if watch else core * 46)
                 if v > 0.5:
-                    band_low.set_at(
-                        (x, y),
-                        (min(255, int(v * 1.14)), min(255, int(v * 1.04)), min(255, int(v))),
-                    )
+                    if watch:
+                        # Cool blue starlight instead of the warm splash tint.
+                        band_low.set_at(
+                            (x, y),
+                            (min(255, int(v * 0.78)), min(255, int(v * 0.96)), min(255, int(v * 1.24))),
+                        )
+                    else:
+                        band_low.set_at(
+                            (x, y),
+                            (min(255, int(v * 1.14)), min(255, int(v * 1.04)), min(255, int(v))),
+                        )
     sky.blit(pygame.transform.smoothscale(band_low, (S.WIDTH, S.HEIGHT)), (0, 0),
              special_flags=pygame.BLEND_RGB_ADD)
 
     # A handful of brighter knots keeps the nebula from looking like a wash.
-    # In watch mode they are half as bright and fewer, so they add colour
-    # without forming bright blobs behind gameplay.
+    # In watch mode they are dimmer, fewer and strictly blue/violet, so they
+    # add depth without forming bright blobs behind gameplay.
     rng = random.Random(seed + 991)
     for _ in range(7 if watch else 11):
         cx = rng.randrange(20, S.WIDTH - 20)
         cy = rng.randrange(30, S.HEIGHT - 90)
         radius = rng.randrange(22, 52)
-        color = rng.choice((P.NEBULA_TEAL, P.NEBULA_VIOLET, accent))
-        blit_glow(sky, cx, cy, radius, color, rng.randrange(16, 26) if watch else rng.randrange(26, 48))
-    # Two warm knots give the backdrop a third colour family and a sense of
-    # nearby suns, instead of an all-blue field.
-    for cx, cy, radius in ((112, 58, 46), (506, 206, 58)):
-        blit_glow(sky, cx, cy, radius, P.NEBULA_WARM, 16 if watch else 30)
+        if watch:
+            color = rng.choice((P.WATCH_BLUE, P.WATCH_VIOLET))
+            strength = rng.randrange(10, 17)
+        else:
+            color = rng.choice((P.NEBULA_TEAL, P.NEBULA_VIOLET, accent))
+            strength = rng.randrange(26, 48)
+        blit_glow(sky, cx, cy, radius, color, strength)
+    # Two warm knots give the splash backdrop a third colour family and a
+    # sense of nearby suns.  The watch sky stays blue/violet on purpose.
+    if not watch:
+        for cx, cy, radius in ((112, 58, 46), (506, 206, 58)):
+            blit_glow(sky, cx, cy, radius, P.NEBULA_WARM, 30)
     if watch:
-        # Sparse, faint salt-noise plus a few compact crisp stars with a small
-        # halo (never the huge hero-star blobs of the splash art).
+        # Sparse, faint salt-noise plus a few small cool stars with a short
+        # cross flare: enough to feel alive, never bright enough to be
+        # mistaken for a meteor or a bullet.
         dust_rng = random.Random(seed + 1723)
-        for _ in range(80):
+        for _ in range(70):
             x = dust_rng.randrange(6, S.WIDTH - 6)
             y = dust_rng.randrange(26, S.HEIGHT - 60)
-            v = dust_rng.randrange(70, 130)
-            sky.set_at((x, y), (v, v, min(255, v + dust_rng.randrange(8, 28))))
+            v = dust_rng.randrange(70, 125)
+            sky.set_at((x, y), (v, v, min(255, v + dust_rng.randrange(10, 30))))
         star_rng = random.Random(seed + 2711)
-        for _ in range(6):
+        for _ in range(5):
             cx = star_rng.randrange(24, S.WIDTH - 24)
             cy = star_rng.randrange(30, S.HEIGHT - 76)
-            tint = star_rng.choice(((214, 244, 255), (255, 232, 196), (255, 210, 236)))
-            blit_glow(sky, cx, cy, star_rng.randrange(9, 13), tint, star_rng.randrange(130, 155))
-            arm = star_rng.randrange(3, 5)
+            tint = star_rng.choice(((200, 224, 255), (222, 236, 255), (238, 240, 255)))
+            blit_glow(sky, cx, cy, star_rng.randrange(8, 12), tint, star_rng.randrange(92, 118))
+            arm = star_rng.randrange(3, 4)
             for d in range(1, arm + 1):
-                f = 1.0 - d / (arm + 1.2)
-                col = tuple(int(c * (0.4 + 0.6 * f)) for c in tint)
+                f = 1.0 - d / (arm + 1.4)
+                col = tuple(int(c * (0.35 + 0.55 * f)) for c in tint)
                 for dx, dy in ((d, 0), (-d, 0), (0, d), (0, -d)):
                     px, py = cx + dx, cy + dy
                     if 0 <= px < S.WIDTH and 0 <= py < S.HEIGHT:
                         sky.set_at((px, py), col)
-            sky.fill((255, 255, 255), (cx - 1, cy - 1, 3, 3))
+            sky.set_at((cx, cy), (255, 255, 255))
         return sky
     # Star-forming cores: compact hot highlights the bloom pass can pick up.
     core_rng = random.Random(seed + 441)

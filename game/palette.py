@@ -78,6 +78,14 @@ NEBULA_VIOLET: Color = (130, 44, 157)
 NEBULA_WARM: Color = (160, 72, 28)
 DUST: Color = (2, 3, 8)
 
+# Calm watch-sky anchors: deep blue space with deep-violet clouds.  Values
+# stay close together so the backdrop never outshines gameplay objects.
+WATCH_SKY_TOP: Color = (7, 10, 26)
+WATCH_SKY_MID: Color = (13, 20, 48)
+WATCH_SKY_BOTTOM: Color = (6, 9, 22)
+WATCH_BLUE: Color = (36, 56, 112)
+WATCH_VIOLET: Color = (62, 40, 112)
+
 STAR_COOL: Color = (176, 198, 235)
 STAR_WARM: Color = (255, 224, 176)
 

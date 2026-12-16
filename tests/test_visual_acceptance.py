@@ -66,22 +66,32 @@ def test_watch_background_is_calmer_than_splash_sky() -> None:
         lum = 0.0
         bright = 0
         chroma = 0.0
+        peak = 0
+        channels = [0, 0, 0]
         n = 0
         for y in range(0, S.HEIGHT, 4):
             for x in range(0, S.WIDTH, 4):
                 r, g, b, _ = surf.get_at((x, y))
                 lum += 0.2126 * r + 0.7152 * g + 0.0722 * b
                 bright += 1 if max(r, g, b) > 140 else 0
-                chroma += max(r, g, b) - min(r, g, b)
+                c = max(r, g, b) - min(r, g, b)
+                chroma += c
+                peak = max(peak, c)
+                for i, v in enumerate((r, g, b)):
+                    channels[i] += v
                 n += 1
-        return lum / n, bright / n, chroma / n
+        return lum / n, bright / n, chroma / n, peak, tuple(v / n for v in channels)
 
-    w_l, w_bright, w_chroma = stats(watch)
-    s_l, s_bright, s_chroma = stats(splash)
+    w_l, w_bright, w_chroma, w_peak, w_rgb = stats(watch)
+    s_l, s_bright, _s_chroma, s_peak, _s_rgb = stats(splash)
     assert w_l < s_l * 0.82
     assert w_bright < s_bright * 0.35
-    # Still colourful: the watch sky keeps teal/violet families, just calmer.
+    # Deep blue space: blue clearly dominates, with deep violet clouds.
+    assert w_rgb[2] > w_rgb[0] * 2.0
+    assert w_rgb[2] > w_rgb[1] * 1.8
+    # Still colourful, but without the splash sky's high-contrast patches.
     assert w_chroma > 14
+    assert w_peak < s_peak * 0.7
 
 
 def test_play_scene_uses_clean_watch_backdrop(app) -> None:
