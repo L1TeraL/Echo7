@@ -12,6 +12,7 @@ from functools import lru_cache
 
 import pygame
 
+from . import font
 from . import palette as P
 from . import settings as S
 
@@ -398,6 +399,46 @@ def draw_engine(surf: pygame.Surface, x: float, y: float, t: float, thrust: floa
     blit_glow(surf, x, y + 4, 17, S.AMBER, 52 if thrust > 0.4 else 28)
     blit_glow(surf, x, y + 2, 8, P.CYAN[3], 42 if thrust > 0.4 else 22)
     blit_glow(surf, x, y + 1, 5, S.AMBER_HOT, 56 if thrust > 0.4 else 32)
+
+
+def draw_fast_meteor(surf: pygame.Surface, points, ttl: float, alive: bool = True) -> None:
+    """Fast diagonal shooting star with a short, fading incandescent tail.
+
+    ``points`` is a newest-last list of ``[x, y, age]`` samples.  The tail is
+    deliberately short: a meteor should read as a spark racing across the
+    frame, not as a long scratch.  It keeps glowing for ``ttl`` seconds after
+    the head has left the screen, then fades into the dark.
+    """
+    n = len(points)
+    if n < 2:
+        return
+    for i in range(1, n):
+        x0, y0, a0 = points[i - 1]
+        x1, y1, a1 = points[i]
+        k = 1.0 - max(a0, a1) / max(0.001, ttl)
+        if k <= 0.04:
+            continue
+        k = k ** 2.1
+        # White-hot near the head, cooling to ember orange at the tip.
+        col = P.mix((255, 244, 208), (255, 138, 46), 1.0 - k)
+        col = (min(255, int(col[0] * k) + 8),
+               min(255, int(col[1] * k) + 6),
+               min(255, int(col[2] * k) + 4))
+        width = 3 if k > 0.68 else 2 if k > 0.30 else 1
+        pygame.draw.line(surf, col, (int(x0), int(y0)), (int(x1), int(y1)), width)
+    # A few embers peeling off the tail.
+    for idx in range(3, min(n, 13), 3):
+        x, y, a = points[-idx]
+        k = max(0.0, 1.0 - a / max(0.001, ttl)) ** 2.0
+        if k > 0.18:
+            surf.fill((int(255 * k), int(186 * k), int(104 * k)),
+                      (int(x), int(y), 1, 1))
+    if alive:
+        hx, hy, _ = points[-1]
+        blit_glow(surf, hx, hy, 12, P.AMBER[4], 64)
+        blit_glow(surf, hx, hy, 5, P.AMBER[5], 132)
+        surf.fill((255, 253, 240), (int(hx) - 1, int(hy) - 1, 3, 3))
+        surf.fill((255, 246, 214), (int(hx) - 2, int(hy), 5, 1))
 
 
 def draw_docked_ship(surf: pygame.Surface, x: int, y: int, t: float) -> None:
@@ -1239,11 +1280,11 @@ def planet_sprite(radius: int = 34) -> pygame.Surface:
 def build_hero_planet(radius: int = 46) -> pygame.Surface:
     """Large, dramatic gas giant for the title screen.
 
-    Deep night side, soft atmosphere, swirling cloud decks, thin tilted ring
-    and a faint warm rim from the beacon below.  Big enough to feel like a
-    world, but contained so it never swallows the frame.
+    Deep night side, soft atmosphere, swirling cloud decks, a wide tilted
+    ring system and a faint warm rim from the beacon below.  Big enough to
+    feel like a world, but contained so it never swallows the frame.
     """
-    pad = 34
+    pad = int(radius * 1.05)
     dim = radius * 2 + pad * 2
     surf = _new(dim, dim)
     cx = cy = dim // 2
@@ -1259,15 +1300,25 @@ def build_hero_planet(radius: int = 46) -> pygame.Surface:
         col = P.mix(P.CYAN[2], P.CYAN[3], f)
         pygame.draw.circle(surf, (*col, a), (cx, cy), radius + step)
 
-    ring_rect = (pad - 26, cy - int(radius * 0.47), radius * 2 + 52, int(radius * 0.94))
+    ring_outer = int(radius * 1.78)
+    ring_w = ring_outer * 2
+    ring_rect = (cx - ring_outer, cy - int(ring_w * 0.16), ring_w, int(ring_w * 0.32))
+    ring_bands = ((0, 74), (2, 52), (4, 36), (6, 26),
+                  (14, 26), (16, 38), (18, 52), (21, 68))
     # Back half of the ring, behind the body.  Drawn on its own layer and
     # clipped so only the far side shows above the horizon.
     back = _new(dim, dim)
-    for k, alpha in ((12, 22), (7, 30), (3, 42), (0, 66)):
-        pygame.draw.ellipse(back, (*P.STEEL[3], alpha),
+    for k in range(0, 8):
+        pygame.draw.ellipse(back, (*P.STEEL[3], 10),
                             (ring_rect[0] + k, ring_rect[1] + k, ring_rect[2] - k * 2, ring_rect[3] - k * 2), 1)
-    pygame.draw.ellipse(back, (*P.CYAN[2], 40),
-                        (ring_rect[0] + 5, ring_rect[1] + 4, ring_rect[2] - 10, ring_rect[3] - 8), 1)
+    for k in range(14, 22):
+        pygame.draw.ellipse(back, (*P.STEEL[3], 10),
+                            (ring_rect[0] + k, ring_rect[1] + k, ring_rect[2] - k * 2, ring_rect[3] - k * 2), 1)
+    for k, alpha in ring_bands:
+        pygame.draw.ellipse(back, (*P.STEEL[3], int(alpha * 0.65)),
+                            (ring_rect[0] + k, ring_rect[1] + k, ring_rect[2] - k * 2, ring_rect[3] - k * 2), 1)
+    pygame.draw.ellipse(back, (*P.CYAN[2], 26),
+                        (ring_rect[0] + 6, ring_rect[1] + 6, ring_rect[2] - 12, ring_rect[3] - 12), 1)
     back.fill((0, 0, 0, 0), (0, cy, dim, dim - cy))
     surf.blit(back, (0, 0))
 
@@ -1329,11 +1380,17 @@ def build_hero_planet(radius: int = 46) -> pygame.Surface:
 
     # Front half of the ring, crossing the lower limb.
     front = _new(dim, dim)
-    for k, alpha in ((12, 26), (7, 36), (4, 52), (1, 92)):
+    for k in range(0, 8):
+        pygame.draw.ellipse(front, (*P.STEEL[3], 14),
+                            (ring_rect[0] + k, ring_rect[1] + k, ring_rect[2] - k * 2, ring_rect[3] - k * 2), 1)
+    for k in range(14, 22):
+        pygame.draw.ellipse(front, (*P.STEEL[3], 14),
+                            (ring_rect[0] + k, ring_rect[1] + k, ring_rect[2] - k * 2, ring_rect[3] - k * 2), 1)
+    for k, alpha in ring_bands:
         pygame.draw.ellipse(front, (*P.STEEL[4], alpha),
                             (ring_rect[0] + k, ring_rect[1] + k, ring_rect[2] - k * 2, ring_rect[3] - k * 2), 1)
-    pygame.draw.ellipse(front, (*P.CYAN[3], 72),
-                        (ring_rect[0] + 6, ring_rect[1] + 4, ring_rect[2] - 12, ring_rect[3] - 8), 1)
+    pygame.draw.ellipse(front, (*P.CYAN[3], 44),
+                        (ring_rect[0] + 6, ring_rect[1] + 6, ring_rect[2] - 12, ring_rect[3] - 12), 1)
     front.fill((0, 0, 0, 0), (0, 0, dim, cy))
     surf.blit(front, (0, 0))
 
@@ -1342,14 +1399,6 @@ def build_hero_planet(radius: int = 46) -> pygame.Surface:
     pygame.draw.arc(surf, (*P.CYAN[5], 60), (pad - 1, pad - 1, radius * 2 + 2, radius * 2 + 2), 1.5, 3.4, 1)
     pygame.draw.arc(surf, (*P.AMBER[4], 90), (pad, pad, radius * 2, radius * 2), 3.15, 4.35, 1)
 
-    # A small moon for scale, clear of the disc so it reads as a separate body.
-    mx = pad + int(radius * 1.74)
-    my = cy - int(radius * 0.96)
-    mr = max(3, radius // 12)
-    pygame.draw.circle(surf, (*P.STEEL[1], 46), (mx, my), mr + 3)
-    pygame.draw.circle(surf, P.STEEL[2], (mx, my), mr)
-    pygame.draw.circle(surf, P.STEEL[4], (mx - mr // 3, my - mr // 3), max(1, mr // 3))
-    pygame.draw.circle(surf, P.STEEL[1], (mx + mr // 3, my + mr // 4), max(1, mr // 4))
     return surf
 
 
@@ -1864,8 +1913,11 @@ def _beacon_cone(height: int, half_top: int, shear: int = 0) -> pygame.Surface:
     height = max(8, int(height))
     half_top = max(8, int(half_top))
     shear = int(shear)
-    origin = half_top + abs(shear)
-    w = half_top * 2 + 1 + abs(shear) * 2
+    # The glow continues well past the geometric cone so the beam dissolves
+    # into the night instead of ending on a hard edge.
+    span = int(round(half_top * 1.7))
+    origin = span + abs(shear)
+    w = span * 2 + 1
     surf = pygame.Surface((w, height))
     surf.fill((0, 0, 0))
     for y in range(height):
@@ -1875,10 +1927,10 @@ def _beacon_cone(height: int, half_top: int, shear: int = 0) -> pygame.Surface:
         # A sustained column with a gentle swell through the middle; it does
         # not fade to nothing towards the top like a hand torch.
         vert = 0.40 + 0.60 * math.exp(-((u - 0.42) ** 2) / 0.20)
-        for dx in range(-half, half + 1):
+        for dx in range(-span, span + 1):
             d = abs(dx) / half
-            i = vert * math.exp(-2.6 * d * d)
-            if i < 0.008:
+            i = vert * math.exp(-3.0 * d * d)
+            if i < 0.003:
                 continue
             core = max(0.0, 1.0 - d * 5.0)
             r = min(255, int(255 * i + 255 * core * i * 0.95))
@@ -1886,6 +1938,17 @@ def _beacon_cone(height: int, half_top: int, shear: int = 0) -> pygame.Surface:
             b = min(255, int(104 * i + 194 * core * i * 0.95))
             surf.set_at((origin + off + dx, y), (r, g, b))
     return surf
+
+
+@lru_cache(maxsize=1)
+def _beacon_layers(length: int) -> tuple[pygame.Surface, pygame.Surface, pygame.Surface]:
+    """Pre-multiplied static beam layers: outer bloom, halo and hot core."""
+    out = []
+    for half_top, gain in ((176, 18), (112, 52), (46, 240)):
+        layer = _beacon_cone(length, half_top).copy()
+        layer.fill((gain, gain, gain), special_flags=pygame.BLEND_RGB_MULT)
+        out.append(layer)
+    return out[0], out[1], out[2]
 
 
 @lru_cache(maxsize=1)
@@ -1916,59 +1979,40 @@ def draw_beacon(surf: pygame.Surface, t: float, cx: float, ground_y: float,
     ground_y = int(ground_y)
     h = tower.get_height()
     lamp_y = ground_y - h + 21
-    pulse = 0.80 + 0.20 * math.sin(t * 1.6)
 
     # Light pooling on the colony roof and across the air around the lamp.
-    blit_glow(surf, cx, ground_y - 6, 150, P.AMBER[3], int(12 + 8 * pulse))
-    blit_glow(surf, cx, lamp_y, 108, P.AMBER[4], int(38 + 26 * pulse))
-    blit_glow(surf, cx, lamp_y, 42, P.AMBER[5], int(92 + 38 * pulse))
+    blit_glow(surf, cx, ground_y - 6, 150, P.AMBER[3], 16)
+    blit_glow(surf, cx, lamp_y, 108, P.AMBER[4], 64)
+    blit_glow(surf, cx, lamp_y, 42, P.AMBER[5], 130)
     blit_glow(surf, cx, lamp_y, 14, P.AMBER[6], 190)
 
-    # Volumetric cone: strong along its length, breathing, and swaying only
-    # at the top -- the foot stays nailed to the lamp.
+    # The lighthouse is a fixed source: the beam does not sway, breathe or
+    # flicker.  Three feathered layers blend it into the dark.
     length = max(8, lamp_y)
-    sway = int(round(math.sin(t * 0.45) * 4))
-    halo = _beacon_cone(length, 112, sway)
-    hlayer = halo.copy()
-    hv = min(255, int(54 + 16 * pulse))
-    hlayer.fill((hv, hv, hv), special_flags=pygame.BLEND_RGB_MULT)
-    surf.blit(hlayer, (cx - (112 + abs(sway)), -10),
-              special_flags=pygame.BLEND_RGB_ADD)
-    cone = _beacon_cone(length, 46, sway)
-    layer = cone.copy()
-    v = min(255, int(238 + 17 * pulse))
-    layer.fill((v, v, v), special_flags=pygame.BLEND_RGB_MULT)
-    surf.blit(layer, (cx - (46 + abs(sway)), 0),
-              special_flags=pygame.BLEND_RGB_ADD)
+    bloom, halo, core = _beacon_layers(length)
+    surf.blit(bloom, (cx - bloom.get_width() // 2, 0), special_flags=pygame.BLEND_RGB_ADD)
+    surf.blit(halo, (cx - halo.get_width() // 2, 0), special_flags=pygame.BLEND_RGB_ADD)
+    surf.blit(core, (cx - core.get_width() // 2, 0), special_flags=pygame.BLEND_RGB_ADD)
 
-    # Dust motes drifting up inside the beam.
-    for i in range(22):
-        ph = (t * 0.045 + i * 0.091) % 1.0
-        y = lamp_y - int(ph * (lamp_y - 12))
-        spread = 2 + ph * 26
-        x = cx + int(math.sin(i * 2.399 + t * 0.4) * spread)
-        b = 70 + int(70 * (0.5 + 0.5 * math.sin(i * 1.7 + t * 2.4)))
-        surf.fill((min(255, b + 60), b, int(b * 0.5)), (x, y, 1, 1),
+    # A handful of fixed dust motes suspended inside the shaft.
+    rng = random.Random(404)
+    for _ in range(18):
+        ph = rng.random()
+        y = lamp_y - int(ph * (lamp_y - 14))
+        spread = max(1, int(44 * (1.0 - y / length) ** 1.15))
+        x = cx + rng.randint(-spread, spread)
+        b = rng.randint(80, 150)
+        surf.fill((min(255, b + 50), b, int(b * 0.5)), (x, y, 1, 1),
                   special_flags=pygame.BLEND_RGB_ADD)
-
-    # Soft pulses of light climbing the column.
-    for i in range(4):
-        ph = (t * 0.30 + i * 0.25) % 1.0
-        y = int(lamp_y - ph * (lamp_y - 22))
-        r = 5 + int(ph * 13)
-        a = int((1.0 - ph) * 54 * pulse)
-        blit_glow(surf, cx + int(math.sin(ph * 6 + i) * 4), y, r, P.AMBER[4], a)
 
     # Tower body sits on top of the cone so its silhouette stays crisp.
     surf.blit(tower, (cx - tower.get_width() // 2, ground_y - h))
 
-    # Rotating lens highlight and anamorphic streak.
-    lx = cx + int(math.sin(t * 0.9) * 4)
-    surf.fill((255, 255, 255), (lx, lamp_y - 1, 2, 3))
+    # Fixed lens highlight and anamorphic streak.
+    surf.fill((255, 255, 255), (cx, lamp_y - 1, 2, 3))
     streak = _flare_streak()
     st = streak.copy()
-    sv = min(255, int(150 + 70 * pulse))
-    st.fill((sv, sv, sv), special_flags=pygame.BLEND_RGB_MULT)
+    st.fill((220, 220, 220), special_flags=pygame.BLEND_RGB_MULT)
     surf.blit(st, (cx - st.get_width() // 2, lamp_y - st.get_height() // 2),
               special_flags=pygame.BLEND_RGB_ADD)
 
@@ -2032,3 +2076,98 @@ def mission_badge(t: float, color=S.AMBER) -> pygame.Surface:
     pygame.draw.circle(surf, S.INK, (6, 6), 3)
     pygame.draw.circle(surf, color, (6, 6), 2)
     return surf
+
+
+# ---------------------------------------------------------------------------
+# Title wordmark
+# ---------------------------------------------------------------------------
+
+_TITLE_TEXT = "ЭХО-7"
+_TITLE_SCALE = 6
+_TITLE_MARGIN = 3
+# One letter lights up per ~0.12 s; then the wordmark rests for close to
+# four seconds before the sweep starts again.
+_TITLE_SWEEP = 0.62
+_TITLE_PAUSE = 3.9
+
+
+def _logo_ramp(gy: int, flash: bool) -> tuple[int, int, int]:
+    """Vertical bevel for one glyph row: hot at the top, deep amber below."""
+    u = gy / (font.GLYPH_H - 1)
+    if flash:
+        top, mid, bot = (255, 246, 210), (255, 214, 140), (238, 162, 78)
+    else:
+        top, mid, bot = (255, 224, 142), (255, 176, 70), (224, 118, 36)
+    return P.mix(top, mid, u / 0.5) if u < 0.5 else P.mix(mid, bot, (u - 0.5) / 0.5)
+
+
+@lru_cache(maxsize=1)
+def _title_logo_letters() -> tuple[tuple[pygame.Surface, pygame.Surface], ...]:
+    """Crisp per-letter wordmark: dark contour, bevelled fill, flash frame."""
+    scale = _TITLE_SCALE
+    margin = _TITLE_MARGIN
+    cell_w = font.GLYPH_W * scale
+    cell_h = font.GLYPH_H * scale
+    letters: list[tuple[pygame.Surface, pygame.Surface]] = []
+    for ch in _TITLE_TEXT:
+        grid = font.GLYPHS.get(ch)
+        if grid is None:
+            continue
+        lit: set[tuple[int, int]] = set()
+        for gy, row in enumerate(grid):
+            for gx, bit in enumerate(row):
+                if bit != "1":
+                    continue
+                for yy in range(gy * scale, (gy + 1) * scale):
+                    for xx in range(gx * scale, (gx + 1) * scale):
+                        lit.add((xx, yy))
+        ring: set[tuple[int, int]] = set()
+        for xx, yy in lit:
+            for dy in range(-2, 3):
+                for dx in range(-2, 3):
+                    p = (xx + dx, yy + dy)
+                    if (dx or dy) and p not in lit:
+                        ring.add(p)
+
+        base = _new(cell_w + margin * 2, cell_h + margin * 2)
+        flash = _new(cell_w + margin * 2, cell_h + margin * 2)
+        for xx, yy in ring:
+            base.set_at((xx + margin, yy + margin), (10, 10, 16))
+            flash.set_at((xx + margin, yy + margin), (255, 238, 190))
+        for gy, row in enumerate(grid):
+            col_base = _logo_ramp(gy, False)
+            col_flash = _logo_ramp(gy, True)
+            for gx, bit in enumerate(row):
+                if bit != "1":
+                    continue
+                rect = (gx * scale + margin, gy * scale + margin, scale, scale)
+                base.fill(col_base, rect)
+                # The shimmer lives on the contour: the fill only warms up.
+                flash.fill((*col_flash, 72), rect)
+        letters.append((base, flash))
+    return tuple(letters)
+
+
+def draw_title_logo(surf: pygame.Surface, t: float, cx: float, y: int = 48) -> None:
+    """Draw the wordmark with a quick left-to-right contour shimmer.
+
+    One letter flashes per ~0.12 s, then the logo rests for ~4 s before the
+    sweep repeats.
+    """
+    letters = _title_logo_letters()
+    advance = (font.GLYPH_W + font.SPACING) * _TITLE_SCALE
+    x0 = int(round(cx)) - font.text_width(_TITLE_TEXT, _TITLE_SCALE) // 2
+    blit_glow(surf, cx, y + 28, 128, P.AMBER[3], 22)
+    sweep, pause = _TITLE_SWEEP, _TITLE_PAUSE
+    ph = t % (sweep + pause)
+    for i, (base, flash) in enumerate(letters):
+        lx = x0 + i * advance - _TITLE_MARGIN
+        surf.blit(base, (lx, y))
+        if ph < sweep:
+            p = (ph / sweep) * len(letters) - i
+            if 0.0 <= p <= 1.0:
+                k = math.sin(math.pi * p)
+                flash.set_alpha(int(255 * k))
+                surf.blit(flash, (lx, y))
+                blit_glow(surf, lx + base.get_width() // 2, y + base.get_height() // 2,
+                          26, P.AMBER[4], int(80 * k))

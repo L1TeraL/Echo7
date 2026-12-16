@@ -247,7 +247,7 @@ class TitleScene(Scene):
         self.stars = Starfield(seed=7, density=0.9)
         # Title is a still night scene: no comets that could read as shots.
         self.stars.comets = []
-        self.meteors = [self._new_meteor() for _ in range(3)]
+        self.meteors = [self._new_meteor(initial=True) for _ in range(3)]
         self.punch = 12
         self.help_open = False
         self.settings_open = False
@@ -284,15 +284,27 @@ class TitleScene(Scene):
             self.app.quality[key] = not bool(self.app.quality.get(key, True))
         self.app.audio.play("ui")
 
-    def _new_meteor(self):
-        size = random.choice(("small", "small", "medium"))
+    def _new_meteor(self, initial: bool = False):
+        """A small fast shooting star cutting a random diagonal."""
+        speed = random.uniform(720, 1120)
+        sign = random.choice((-1, 1))
+        slope = random.choice((-0.55, -0.38, -0.22, 0.22, 0.38, 0.55))
+        vx = speed * sign
+        vy = speed * slope
+        if initial:
+            x = random.uniform(-30, S.WIDTH + 30)
+            y = random.uniform(-10, S.HEIGHT * 0.72)
+        elif vy > 0:
+            x = -24 if sign > 0 else S.WIDTH + 24
+            y = random.uniform(-24, S.HEIGHT * 0.30)
+        else:
+            x = -24 if sign > 0 else S.WIDTH + 24
+            y = random.uniform(S.HEIGHT * 0.55, S.HEIGHT * 0.92)
+        trail = [[x - vx * i * 0.016, y - vy * i * 0.016, i * 0.016] for i in range(7, 0, -1)]
         return {
-            "x": random.uniform(0, S.WIDTH),
-            "y": random.uniform(-S.HEIGHT, 0),
-            "speed": random.uniform(7, 14),
-            "size": size,
-            "variant": random.randrange(4),
-            "spin": random.uniform(0, 16),
+            "x": x, "y": y, "vx": vx, "vy": vy,
+            "trail": trail, "ttl": random.uniform(0.11, 0.16),
+            "alive": True, "wait": 0.0,
         }
 
     def on_enter(self) -> None:
@@ -353,9 +365,19 @@ class TitleScene(Scene):
         super().update(dt)
         self.stars.update(dt, 0.7)
         for m in self.meteors:
-            m["y"] += m["speed"] * dt
-            m["spin"] = (m["spin"] + dt * 0.8) % 16
-            if m["y"] > S.HEIGHT + 20:
+            for p in m["trail"]:
+                p[2] += dt
+            if m["alive"]:
+                m["x"] += m["vx"] * dt
+                m["y"] += m["vy"] * dt
+                m["trail"].append([m["x"], m["y"], 0.0])
+                if not (-70 < m["x"] < S.WIDTH + 70 and -70 < m["y"] < S.HEIGHT + 70):
+                    m["alive"] = False
+                    m["wait"] = random.uniform(0.7, 2.4)
+            else:
+                m["wait"] -= dt
+            m["trail"] = [p for p in m["trail"] if p[2] <= m["ttl"]]
+            if not m["alive"] and not m["trail"] and m["wait"] <= 0:
                 m.update(self._new_meteor())
         self.blink = (self.blink + dt) % 1.0
 
@@ -365,21 +387,18 @@ class TitleScene(Scene):
         surf.blit(self.sky, (0, 0))
         art.blit_glow(surf, S.WIDTH / 2, S.HEIGHT - 34, 200, S.AMBER, 14)
         self.stars.draw(surf, self.t)
-        surf.blit(self.planet, (468, 0))
+        for m in self.meteors:
+            art.draw_fast_meteor(surf, m["trail"], m["ttl"], m["alive"])
+        surf.blit(self.planet, (404, -20))
         surf.blit(self.colony, (0, S.HEIGHT - self.colony.get_height()))
         art.draw_docked_ship(surf, 448, 330, self.t)
         art.draw_beacon(surf, self.t, S.WIDTH / 2, S.HEIGHT - 4, self.beacon)
-        for m in self.meteors:
-            spr = art.meteor_sprite(m["size"], m["variant"], int(m["spin"]))
-            surf.blit(spr, (int(m["x"]), int(m["y"])))
         art.draw_foreground(surf, self.t, alpha_scale=0.95)
 
-        # logo glow
-        art.blit_glow(surf, S.WIDTH / 2, 82, 112, S.AMBER, 26)
-        font.draw(surf, "ЭХО-7", S.WIDTH / 2 + 2, 54, S.INK, 6, "center")
-        font.draw(surf, "ЭХО-7", S.WIDTH / 2, 52, S.AMBER, 6, "center", shadow=S.AMBER_DIM)
+        art.draw_title_logo(surf, self.t, S.WIDTH / 2)
         font.draw(surf, "ПОСЛЕДНИЙ СВЕТ", S.WIDTH / 2, 110, S.WHITE, 2, "center", shadow=S.INK)
-        font.draw(surf, "МАЯК ГОРИТ, ПОКА МЫ ПОМНИМ", S.WIDTH / 2, 136, S.STEEL, 1, "center")
+        font.draw(surf, "МАЯК ГОРИТ, ПОКА МЫ ПОМНИМ", S.WIDTH / 2, 136, S.STEEL, 1,
+                  "center", shadow=S.INK)
 
         # menu
         top = 172
