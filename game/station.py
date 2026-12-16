@@ -18,11 +18,13 @@ import pygame
 
 from . import art
 from . import font
+from . import progression
 from . import settings as S
 from . import station_art
 from . import station_fx
 from . import station_repair
 from . import station_story
+from . import workshop as workshop_mod
 from .fx import Fx
 from .scenes import Scene, bar, dialogue_bottom_height, draw_dialogue_box, letterbox
 
@@ -179,6 +181,7 @@ class Task:
     progress: float = 0.0
     done: bool = False
     filled: bool = False
+    rewarded: bool = False
 
     @property
     def pos(self) -> pygame.Vector2:
@@ -623,10 +626,12 @@ class DayShiftScene(Scene):
         self.reading: LogPoint | None = None
         self.carrying = False
         self.has_kit = False
-        self.oxygen = self.plan.o2
-        self.oxygen_max = self.plan.o2
+        self.oxygen_max = self.plan.o2 * progression.station_stats(app.progress)["oxygen_mult"]
+        self.oxygen = self.oxygen_max
         self.score = 0
         self.kills = 0
+        self.sparks = 0
+        self._sparks_banked = False
         self.collected_shards = 0
         self.choice = ""
         self.choice_index = 0
@@ -651,6 +656,7 @@ class DayShiftScene(Scene):
         self.hold_task: Task | None = None
         self.focus: station_repair.FocusRepair | None = None
         self.mouse_active = False
+        self.workshop: workshop_mod.WorkshopPanel | None = None
 
         self.visited: set[str] = set()
         self.current_room = "a"
@@ -682,6 +688,15 @@ class DayShiftScene(Scene):
 
     def sfx(self, name: str, volume: float = 0.5) -> None:
         self.app.audio.play(name, volume)
+
+    def add_sparks(self, amount: int, x: float | None = None,
+                   y: float | None = None, show: bool = False) -> None:
+        amount = max(0, int(amount or 0))
+        if amount <= 0:
+            return
+        self.sparks += amount
+        if show and x is not None and y is not None:
+            self.fx.floater(x, y - 8, f"+{amount} ИСКР", S.AMBER, 0.7, 1)
 
     def start_play(self) -> None:
         self.state = "play"
@@ -724,6 +739,7 @@ class DayShiftScene(Scene):
         self.finished = True
         self.choice = choice
         self.state = "done"
+        self.add_sparks(30)
         self.fx.flash = 0.6
         self.sfx("ui_big")
         self.app.complete_day(self)
@@ -808,7 +824,47 @@ class DayShiftScene(Scene):
         else:
             self.radio(station_story.FOCUS_HINTS["crack"])
 
+    # -- workshop overlay ----------------------------------------------
+    def can_open_workshop(self) -> bool:
+        return (
+            self.state in ("briefing", "choice", "failed")
+            and not self.paused
+            and self.focus is None
+            and self.reading is None
+        )
+
+    @property
+    def workshop_open(self) -> bool:
+        return self.workshop is not None
+
+    def open_workshop(self) -> bool:
+        if not self.can_open_workshop() or self.workshop is not None:
+            return False
+        self.workshop = workshop_mod.WorkshopPanel(self.app, on_purchase=self._on_workshop_purchase)
+        self.sfx("ui")
+        return True
+
+    def close_workshop(self) -> None:
+        if self.workshop is not None:
+            self.workshop = None
+
+    def _on_workshop_purchase(self, track: str, item_id: str) -> None:
+        # Oxygen bought during the briefing applies to the current shift at
+        # once; other station modules and ship/weapon purchases wait for the
+        # next shift/watch.
+        if self.state == "briefing" and track == "station" and item_id == "oxygen":
+            mult = progression.station_stats(self.app.progress)["oxygen_mult"]
+            self.oxygen_max = self.plan.o2 * mult
+            self.oxygen = self.oxygen_max
+
     def handle_event(self, event) -> None:
+        if self.workshop is not None:
+            # The overlay owns all input while open; the shift underneath is
+            # frozen and keeps its exact state for when the panel closes.
+            if event.type == pygame.KEYDOWN:
+                if self.workshop.handle_event(event) == "close":
+                    self.close_workshop()
+            return
         if event.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN):
             self.mouse_active = True
             return
@@ -823,6 +879,9 @@ class DayShiftScene(Scene):
             if event.key in (pygame.K_e, pygame.K_ESCAPE, pygame.K_SPACE,
                              pygame.K_RETURN, pygame.K_KP_ENTER):
                 self.close_log()
+            return
+        if event.key == pygame.K_b and self.can_open_workshop():
+            self.open_workshop()
             return
         if self.state == "briefing":
             if event.key in (pygame.K_SPACE, pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_z):
@@ -985,6 +1044,7 @@ class DayShiftScene(Scene):
             task.done = True
             task.progress = task.need
             self.has_kit = True
+            self._award_task(task)
             self.sfx("pickup")
             self.fx.floater(task.x, task.y - 12, "РЕМКОМПЛЕКТ", S.AMBER, 1.2, 1)
             self.radio(station_story.KIT_LINES[self.day])
@@ -994,6 +1054,7 @@ class DayShiftScene(Scene):
                 return
             task.done = True
             self.carrying = True
+            self._award_task(task)
             self.sfx("pickup")
             self.fx.floater(task.x, task.y - 12, "ЗАРЯД ВЗЯТ", S.RED, 1.0, 1)
             self.radio("ЗАРЯД В РУКАХ. ОРУЖИЕ ЗАБЛОКИРОВАНО.")
@@ -1004,6 +1065,7 @@ class DayShiftScene(Scene):
             task.done = True
             task.filled = True
             self.carrying = False
+            self._award_task(task)
             self.sfx("ui_big")
             self.fx.explosion(task.x, task.y, S.AMBER, 0.5, 0.12)
             self.radio("ЗАРЯД УСТАНОВЛЕН. ЕЩЁ ЕСТЬ?")
@@ -1047,11 +1109,19 @@ class DayShiftScene(Scene):
         if task.progress >= task.need:
             self.complete_task(task)
 
+    def _award_task(self, task: Task) -> None:
+        """Credit the one-time spark reward for a completed station task."""
+        if task.rewarded:
+            return
+        task.rewarded = True
+        self.add_sparks(2)
+
     def complete_task(self, task: Task) -> None:
         if task.done:
             return
         task.done = True
         task.progress = task.need
+        self._award_task(task)
         self.sfx("ui_big")
         self.fx.spark(task.x, task.y, S.AMBER, 12, 80, 0.5, 1)
         self.fx.floater(task.x, task.y - 14, "ГОТОВО", S.AMBER, 1.2, 1)
@@ -1085,6 +1155,7 @@ class DayShiftScene(Scene):
     def open_choice(self) -> None:
         if not self.prereqs_done():
             return
+        self._award_task(self.final_task)
         self.state = "choice"
         self.state_t = 0.0
         self.choice_index = 0
@@ -1094,6 +1165,9 @@ class DayShiftScene(Scene):
     # -- update --------------------------------------------------------
     def update(self, dt: float) -> None:
         super().update(dt)
+        if self.workshop is not None:
+            self.workshop.update(dt)
+            return
         self.fx.update(dt)
         self.state_t += dt
         self.room_banner_t = max(0.0, self.room_banner_t - dt)
@@ -1216,6 +1290,7 @@ class DayShiftScene(Scene):
         self.sfx("explode", 0.45)
         self.fx.explosion(enemy.pos.x, enemy.pos.y, S.RED if enemy.kind == "dust" else S.CYAN, 0.7, 0.2)
         self.fx.debris(enemy.pos.x, enemy.pos.y, S.STEEL_MID, 5, 70)
+        self.add_sparks({"dust": 2, "spark": 3}.get(enemy.kind, 0))
         self.fx.impact(enemy.pos.x, enemy.pos.y, S.WHITE, 0.7, 0.12)
 
     # -- objective -----------------------------------------------------
@@ -1288,6 +1363,8 @@ class DayShiftScene(Scene):
                 current_room=self.current_room, visited=self.visited, t=self.t,
             )
         self.fx.draw_flash(surf)
+        if self.workshop is not None:
+            self.workshop.draw(surf)
 
     # -- atmosphere ----------------------------------------------------
     def _power_ratio(self) -> float:
@@ -1402,8 +1479,16 @@ class DayShiftScene(Scene):
         # shard plate (right)
         shards_text = f"ОСКОЛКИ {self.collected_shards}"
         sw = font.text_width(shards_text, 1) + 16
-        station_art.hud_panel(surf, (S.WIDTH - sw - 3, 3, sw, 13), S.DEEP, 214, S.MAGENTA_DIM, 3)
+        shards_x = S.WIDTH - sw - 3
+        station_art.hud_panel(surf, (shards_x, 3, sw, 13), S.DEEP, 214, S.MAGENTA_DIM, 3)
         font.draw(surf, shards_text, S.WIDTH - 9, 7, S.HUD_MAGENTA, 1, "right", shadow=S.INK)
+
+        # sparks plate left of the shards
+        sparks_text = f"ИСКРЫ {self.sparks}"
+        spw = font.text_width(sparks_text, 1) + 16
+        sparks_x = shards_x - spw - 4
+        station_art.hud_panel(surf, (sparks_x, 3, spw, 13), S.DEEP, 214, S.AMBER_DIM, 3)
+        font.draw(surf, sparks_text, sparks_x + spw - 6, 7, S.AMBER, 1, "right", shadow=S.INK)
 
         # objective chip just under the top strip, sized to its text
         objective = self.objective()
@@ -1582,14 +1667,14 @@ class DayShiftScene(Scene):
             draw_dialogue_box(
                 surf, line, self.briefing_reveal, self.t,
                 index=self.briefing_index, total=len(self.briefing_lines),
-                bottom_h=bot_h, hint="ПРОБЕЛ — ДАЛЬШЕ   ESC — ПРОПУСТИТЬ",
+                bottom_h=bot_h, hint="ПРОБЕЛ — ДАЛЬШЕ   ESC — ПРОПУСТИТЬ   B — МАСТЕРСКАЯ",
             )
 
     def _draw_choice(self, surf: pygame.Surface) -> None:
         dim = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
         dim.fill((*S.VOID, 190))
         surf.blit(dim, (0, 0))
-        box = pygame.Rect(48, 108, S.WIDTH - 96, 120)
+        box = pygame.Rect(48, 98, S.WIDTH - 96, 136)
         panel = pygame.Surface(box.size, pygame.SRCALPHA)
         panel.fill((*S.DEEP, 230))
         surf.blit(panel, box.topleft)
@@ -1602,7 +1687,10 @@ class DayShiftScene(Scene):
             if i == self.choice_index:
                 font.draw(surf, "▸", box.x + 18, y, S.AMBER, 1)
             font.draw(surf, label, box.centerx, y, color, 1, "center", shadow=S.INK)
-        font.draw(surf, "СТРЕЛКИ — ВЫБОР   E — ПОДТВЕРДИТЬ", box.centerx, box.bottom - 14, S.HUD_MUTED, 1, "center")
+        font.draw(surf, f"ИСКРЫ ЗА СМЕНУ: {self.sparks}", box.centerx, box.y + 82,
+                  S.AMBER, 1, "center", shadow=S.INK)
+        font.draw(surf, "СТРЕЛКИ — ВЫБОР   E — ПОДТВЕРДИТЬ   B — МАСТЕРСКАЯ",
+                  box.centerx, box.bottom - 14, S.HUD_MUTED, 1, "center")
 
     def _draw_failed(self, surf: pygame.Surface) -> None:
         dim = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
@@ -1610,8 +1698,11 @@ class DayShiftScene(Scene):
         surf.blit(dim, (0, 0))
         font.draw(surf, "СМЕНА ПРОВАЛЕНА", S.WIDTH // 2, 112, S.HUD_RED, 2, "center", shadow=S.INK)
         font.draw(surf, self.fail_reason, S.WIDTH // 2, 142, S.STEEL, 1, "center")
+        font.draw(surf, f"ИСКРЫ ЗА СМЕНУ: {self.sparks} — НЕ ЗАЧТЕНЫ",
+                  S.WIDTH // 2, 162, S.AMBER, 1, "center", shadow=S.INK)
         font.draw(surf, "R — ПОВТОРИТЬ СМЕНУ", S.WIDTH // 2, 190, S.AMBER, 1, "center")
         font.draw(surf, "ESC — В МЕНЮ", S.WIDTH // 2, 206, S.HUD_MUTED, 1, "center")
+        font.draw(surf, "B — МАСТЕРСКАЯ", S.WIDTH // 2, 222, S.CYAN, 1, "center")
 
     def _draw_pause(self, surf: pygame.Surface) -> None:
         dim = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)

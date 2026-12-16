@@ -357,3 +357,194 @@ def test_campaign_steps_never_skip_a_watch(app, monkeypatch) -> None:
     calls.clear()
     app._after_watch(S.WATCH_COUNT)
     assert calls == []  # the last watch goes to an ending instead of watch 13
+
+
+# ---------------------------------------------------------------------------
+# Sparks, workshop save and "new game" confirmation (FR-1/FR-2)
+# ---------------------------------------------------------------------------
+
+def test_spark_rewards_for_meteors_enemies_elites_fragments_and_bosses(app) -> None:
+    from types import SimpleNamespace
+
+    from game.entities import Harvester, Meteor, make_enemy
+
+    scene = PlayScene(app, LEVEL_BY_INDEX[1])
+    app.scene = scene
+    scene.state = "play"
+    scene.spawner.stopped = True
+
+    for size, reward in (("small", 1), ("medium", 2), ("large", 4)):
+        scene.meteors.clear()
+        before = scene.sparks
+        scene.kill_meteor(Meteor(120, size))
+        assert scene.sparks == before + reward
+    scene.meteors.clear()
+
+    for kind, reward in (("seeker", 2), ("herald", 4), ("ram", 3)):
+        before = scene.sparks
+        scene.kill_enemy(make_enemy(kind, 120, 1.0))
+        assert scene.sparks == before + reward
+
+    before = scene.sparks
+    elite = make_enemy("seeker", 120, 1.0)
+    elite.elite = "armored"
+    scene.kill_enemy(elite)
+    assert scene.sparks == before + 5
+
+    before = scene.sparks
+    fragment = SimpleNamespace(
+        pos=pygame.Vector2(120, 120), kind="fragment", elite=None, score=10,
+        drop=lambda ctx: None,
+    )
+    scene.kill_enemy(fragment)
+    assert scene.sparks == before + 1
+
+    before = scene.sparks
+    harvester = Harvester()
+    scene.boss = harvester
+    scene.boss_defeated(harvester)
+    assert scene.sparks == before + 60
+    scene.boss_defeated(harvester)
+    assert scene.sparks == before + 60
+
+    scene2 = PlayScene(app, LEVEL_BY_INDEX[1])
+    app.scene = scene2
+    scene2.state = "play"
+    before = scene2.sparks
+    shepherd = Shepherd()
+    scene2.boss = shepherd
+    scene2.boss_defeated(shepherd)
+    assert scene2.sparks == before + 100
+
+
+def test_clearing_watch_awards_bonus_once_and_banks_exactly_once(app) -> None:
+    app.start_watch(1, intro=False)
+    advance(app, 0.5)
+    scene = app.scene
+    assert isinstance(scene, PlayScene)
+    scene.state = "play"
+    scene.spawner.stopped = True
+    scene.meteors.clear()
+    scene.enemies.clear()
+    scene.update(1 / 60)
+    assert scene.state == "cleared"
+    assert scene.sparks == 12
+    assert scene.snapshot()["sparks"] == 12
+    scene.update(1 / 60)
+    assert scene.sparks == 12  # the clear bonus is not paid twice
+
+    assert app.progress["sparks"] == 0
+    app.finish_watch(scene)
+    assert app.progress["sparks"] == 12
+    app.finish_watch(scene)
+    assert app.progress["sparks"] == 12
+    assert save_mod.load(app.save_path)["sparks"] == 12
+
+
+def test_losing_or_quitting_does_not_bank_provisional_sparks(app) -> None:
+    scene = PlayScene(app, LEVEL_BY_INDEX[1])
+    app.scene = scene
+    app.current_watch = 1
+    scene.state = "play"
+    scene.sparks = 27
+    snapshot = scene.snapshot()
+    assert snapshot["sparks"] == 27
+    app.game_over("hull", snapshot)
+    assert app.progress["sparks"] == 0
+    advance(app, 0.5)
+    assert isinstance(app.scene, scenes.GameOverScene)
+    app.scene.draw(app.canvas)
+    app.quit_to_menu()
+    assert app.progress["sparks"] == 0
+
+
+def test_f2_test_runs_do_not_bank_sparks(app) -> None:
+    from game import level_select
+
+    app.progress["sparks"] = 40
+    app.go(lambda: level_select.LevelSelectScene(app), fade=False)
+    selector = app.scene
+    assert isinstance(selector, level_select.LevelSelectScene)
+    selector.selected = 0  # watch 1
+    selector.jump()
+    assert app.test_run is True
+    assert isinstance(app.scene, PlayScene)
+    scene = app.scene
+    scene.state = "play"
+    scene.sparks = 15
+    app.finish_watch(scene)
+    assert app.progress["sparks"] == 40
+
+    # A normal start clears the test marker again.
+    app.test_run = True
+    app.start_watch(1, intro=False)
+    assert app.test_run is False
+
+
+def test_new_game_confirmation_cancel_and_reset(app) -> None:
+    app.progress.update({
+        "sparks": 75,
+        "owned_weapons": ["impulse", "fan"],
+        "active_weapon": "fan",
+        "ship_upgrades": {"armor": 1, "engine": 0, "shield": 0, "weapon": 0},
+        "best_score": 5555,
+        "endings": ["duty"],
+        "unlocked": 6,
+    })
+    app.save_path  # fixture uses a temporary path
+    title = scenes.TitleScene(app)
+    app.scene = title
+    title.selected = title.options.index("НОВАЯ ИГРА")
+
+    title.activate()
+    assert title.confirm_new_game is True
+    title.draw(app.canvas)
+
+    # Default is cancel: Enter keeps all workshop progress and the campaign.
+    title.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN))
+    assert title.confirm_new_game is False
+    assert app.progress["sparks"] == 75
+    assert app.progress["owned_weapons"] == ["impulse", "fan"]
+    assert app.progress["unlocked"] == 6
+
+    # Right/Enter chooses reset.
+    title.activate()
+    title.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RIGHT))
+    title.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN))
+    assert title.confirm_new_game is False
+    assert app.progress["sparks"] == 0
+    assert app.progress["owned_weapons"] == ["impulse"]
+    assert app.progress["active_weapon"] == "impulse"
+    assert app.progress["ship_upgrades"] == {"armor": 0, "engine": 0, "shield": 0, "weapon": 0}
+    assert app.progress["station_upgrades"] == {"oxygen": 0, "manipulator": 0, "circuit": 0}
+    assert app.progress["unlocked"] == 1
+    assert app.progress["best_score"] == 5555
+    assert app.progress["endings"] == ["duty"]
+    assert save_mod.load(app.save_path)["sparks"] == 0
+
+
+def test_new_game_without_workshop_progress_skips_confirmation(app) -> None:
+    title = scenes.TitleScene(app)
+    app.scene = title
+    title.selected = title.options.index("НОВАЯ ИГРА")
+    title.activate()
+    assert title.confirm_new_game is False
+    advance(app, 0.5)
+    assert isinstance(app.scene, scenes.DialogueScene)
+
+
+def test_title_and_play_hud_draw_sparks_without_errors(app) -> None:
+    app.progress["sparks"] = 123
+    title = scenes.TitleScene(app)
+    app.scene = title
+    title.draw(app.canvas)
+    title.confirm_new_game = True
+    title.draw(app.canvas)
+
+    app.start_watch(1, intro=False)
+    advance(app, 0.5)
+    scene = app.scene
+    scene.sparks = 7
+    scene.draw(app.canvas)
+    scene.state = "cleared"
+    scene.draw(app.canvas)

@@ -24,6 +24,11 @@ def test_round_trip(tmp_path) -> None:
         "endings": ["true", "duty"],
         "days_done": [1],
         "day_choices": {"1": "habitat"},
+        "sparks": 145,
+        "owned_weapons": ["impulse", "fan", "lancet"],
+        "active_weapon": "lancet",
+        "ship_upgrades": {"armor": 2, "engine": 1, "shield": 0, "weapon": 3},
+        "station_upgrades": {"oxygen": 2, "manipulator": 1, "circuit": 1},
     }
     save_mod.save(payload, path)
     loaded = save_mod.load(path)
@@ -91,3 +96,69 @@ def test_explicit_path_beats_the_default(tmp_path, monkeypatch) -> None:
     assert target.exists()
     assert not (tmp_path / "real.json").exists()
     assert save_mod.load(str(target))["unlocked"] == 7
+
+
+def test_v3_save_migrates_to_default_workshop_profile(tmp_path) -> None:
+    path = tmp_path / "save.json"
+    path.write_text(json.dumps({
+        "version": 3,
+        "unlocked": 9,
+        "best_score": 4321,
+        "best_shards": 11,
+        "best_combo": 8,
+        "runs": 4,
+        "endings": ["duty"],
+        "days_done": [1, 2],
+        "day_choices": {"1": "habitat", "2": "registry"},
+    }), encoding="utf-8")
+    data = save_mod.load(str(path))
+    assert data["version"] == save_mod.SAVE_VERSION == 4
+    assert data["unlocked"] == 9
+    assert data["best_score"] == 4321
+    assert data["best_shards"] == 11
+    assert data["best_combo"] == 8
+    assert data["runs"] == 4
+    assert data["endings"] == ["duty"]
+    assert data["days_done"] == [1, 2]
+    assert data["day_choices"] == {"1": "habitat", "2": "registry"}
+    assert data["sparks"] == 0
+    assert data["owned_weapons"] == ["impulse"]
+    assert data["active_weapon"] == "impulse"
+    assert data["ship_upgrades"] == {"armor": 0, "engine": 0, "shield": 0, "weapon": 0}
+    assert data["station_upgrades"] == {"oxygen": 0, "manipulator": 0, "circuit": 0}
+
+
+def test_workshop_fields_are_sanitized_on_load(tmp_path) -> None:
+    path = tmp_path / "save.json"
+    path.write_text(json.dumps({
+        "sparks": "999",
+        "owned_weapons": ["impulse", "fan", "fan", "laser", 7],
+        "active_weapon": "plasma",
+        "ship_upgrades": {
+            "armor": -4, "engine": "3", "shield": True,
+            "weapon": 99, "unknown": 2,
+        },
+        "station_upgrades": {
+            "oxygen": 2.9, "manipulator": False, "circuit": "x", "extra": 1,
+        },
+    }), encoding="utf-8")
+    data = save_mod.load(str(path))
+    assert data["sparks"] == 0
+    assert data["owned_weapons"] == ["impulse", "fan"]
+    assert data["active_weapon"] == "impulse"
+    assert data["ship_upgrades"] == {"armor": 0, "engine": 0, "shield": 0, "weapon": 3}
+    assert data["station_upgrades"] == {"oxygen": 2, "manipulator": 0, "circuit": 0}
+
+    path.write_text(json.dumps({
+        "sparks": -12,
+        "owned_weapons": "fan",
+        "active_weapon": "fan",
+        "ship_upgrades": "broken",
+        "station_upgrades": ["broken"],
+    }), encoding="utf-8")
+    data = save_mod.load(str(path))
+    assert data["sparks"] == 0
+    assert data["owned_weapons"] == ["impulse"]
+    assert data["active_weapon"] == "impulse"
+    assert data["ship_upgrades"] == {"armor": 0, "engine": 0, "shield": 0, "weapon": 0}
+    assert data["station_upgrades"] == {"oxygen": 0, "manipulator": 0, "circuit": 0}

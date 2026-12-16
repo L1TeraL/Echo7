@@ -923,3 +923,72 @@ def test_station_mouse_mapping_canvas_logical_viewport_and_repair(app, monkeypat
     focus.update(1 / 60, scene)
     assert focus.cursor.x > before.x
 
+
+
+# ---------------------------------------------------------------------------
+# Station sparks (FR-1)
+# ---------------------------------------------------------------------------
+
+def test_station_enemy_and_task_sparks_are_awarded_once(app) -> None:
+    scene = station.DayShiftScene(app, 1, 5, briefing=False)
+    app.scene = scene
+
+    dust = station.StationEnemy("dust", 100, 100, 1)
+    spark = station.StationEnemy("spark", 120, 100, 1)
+    scene.kill_enemy(dust)
+    scene.kill_enemy(spark)
+    assert scene.sparks == 5
+
+    kit = next(t for t in scene.tasks if t.kind == "kit")
+    scene.player.pos.update(kit.x, kit.y)
+    scene.interact()
+    assert kit.done and kit.rewarded
+    assert scene.sparks == 7
+    scene._award_task(kit)
+    assert scene.sparks == 7
+
+    panel = next(t for t in scene.tasks if t.kind == "panel")
+    scene.complete_task(panel)
+    assert scene.sparks == 9
+    scene.complete_task(panel)
+    scene._award_task(panel)
+    assert scene.sparks == 9
+
+    # Complete the prerequisites, then open the choice screen: the final task
+    # pays its 2 sparks exactly once.
+    for task in scene.tasks[:-1]:
+        task.done = True
+        task.progress = task.need
+    final = scene.final_task
+    scene.player.pos.update(final.x, final.y)
+    scene.keys = scene.build_keys()
+    scene.interact()
+    assert scene.state == "choice"
+    assert scene.sparks == 11
+    scene.open_choice()
+    assert scene.sparks == 11
+
+    # finish_day adds the 30-shift bonus and App.complete_day banks it once.
+    assert app.progress["sparks"] == 0
+    scene.finish_day("habitat")
+    assert scene.sparks == 41
+    assert app.progress["sparks"] == 41
+    scene.finish_day("habitat")
+    app.complete_day(scene)
+    assert app.progress["sparks"] == 41
+    assert save_mod.load(app.save_path)["sparks"] == 41
+
+
+def test_station_failure_does_not_bank_and_draws_spark_lines(app) -> None:
+    app.start_day(1, 5, briefing=False)
+    advance(app, 0.5)
+    scene = app.scene
+    assert isinstance(scene, station.DayShiftScene)
+    scene.sparks = 13
+    scene.draw(app.canvas)
+    scene.state = "choice"
+    scene.draw(app.canvas)
+    scene.state = "play"
+    scene.fail_day("КОРПУС СКАФАНДРА")
+    assert app.progress["sparks"] == 0
+    scene.draw(app.canvas)

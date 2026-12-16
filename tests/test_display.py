@@ -39,6 +39,79 @@ def test_ship_banking_engine_and_shield_effects_render() -> None:
     assert after != before
 
 
+def test_engine_jets_lean_with_the_ship_and_default_is_unchanged() -> None:
+    neutral = pygame.Surface((120, 120))
+    neutral.fill((0, 0, 0))
+    explicit = pygame.Surface((120, 120))
+    explicit.fill((0, 0, 0))
+    art.draw_engine(neutral, 60, 40, 0.4, 1.0)
+    art.draw_engine(explicit, 60, 40, 0.4, 1.0, 0.0)
+    assert pygame.image.tobytes(neutral, "RGB") == pygame.image.tobytes(explicit, "RGB")
+
+    def mean_x(tilt: float) -> float:
+        surf = pygame.Surface((160, 160))
+        surf.fill((0, 0, 0))
+        art.draw_engine(surf, 80, 60, 0.4, 1.0, tilt)
+        xs = [
+            x for y in range(160) for x in range(160)
+            if sum(surf.get_at((x, y))[:3]) > 90
+        ]
+        return sum(xs) / len(xs)
+
+    # Positive tilt leans the nose right, so the exhaust swings left.
+    assert mean_x(20.0) < 80.0 < mean_x(-20.0)
+    leaning = pygame.Surface((120, 120))
+    leaning.fill((0, 0, 0))
+    art.draw_engine(leaning, 60, 40, 0.4, 1.0, 20.0)
+    assert pygame.image.tobytes(leaning, "RGB") != pygame.image.tobytes(neutral, "RGB")
+
+
+def test_player_passes_nose_tilt_and_rotated_engine_anchor(monkeypatch) -> None:
+    import math
+
+    from game.entities import Player
+
+    player = Player()
+    player.pos.update(100, 200)
+    player.t = 0.5
+    player.nose_tilt = math.radians(20.0)
+    captured = {}
+
+    def fake_engine(surf, x, y, t, thrust=1.0, tilt_deg=0.0):
+        captured.update(x=x, y=y, thrust=thrust, tilt=tilt_deg)
+
+    monkeypatch.setattr(art, "draw_engine", fake_engine)
+    world = pygame.Surface((S.WIDTH, S.HEIGHT))
+    player.draw(world)
+    assert captured["tilt"] == pytest.approx(20.0)
+    assert captured["x"] == pytest.approx(100 - math.sin(math.radians(20.0)) * 14)
+    assert captured["y"] == pytest.approx(200 + math.cos(math.radians(20.0)) * 14)
+
+
+def test_meteors_render_without_a_black_ink_outline() -> None:
+    from game.entities import Meteor
+
+    for size in ("small", "medium", "large"):
+        for variant in range(art._METEOR_VARIANTS):
+            spr = art.meteor_sprite(size, variant, 0)
+            ink = sum(
+                1
+                for y in range(spr.get_height())
+                for x in range(spr.get_width())
+                if spr.get_at((x, y)).a > 0 and spr.get_at((x, y))[:3] == S.INK
+            )
+            assert ink == 0, (size, variant)
+    surf = pygame.Surface((120, 120))
+    surf.fill(S.DEEP)
+    meteor = Meteor(60, "large")
+    meteor.pos.update(60, 60)
+    meteor.draw(surf)
+    assert all(
+        surf.get_at((x, y))[:3] != S.INK
+        for y in range(120) for x in range(120)
+    )
+
+
 def test_orbital_station_and_colony_background_sprites_build() -> None:
     relay = art.build_orbital_station(S.CYAN)
     assert relay.get_size()[0] > 80

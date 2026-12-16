@@ -1,11 +1,13 @@
 """Tiny JSON progress store (unlocked watch, best score, endings seen)."""
 from __future__ import annotations
 
+import copy
 import json
 import os
 import sys
 import tempfile
 
+from . import progression
 from . import settings as S
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -40,7 +42,7 @@ def _data_dir() -> str:
 
 DEFAULT_PATH = os.path.join(_data_dir(), S.SAVE_FILE)
 
-SAVE_VERSION = 3
+SAVE_VERSION = 4
 
 DEFAULTS = {
     "version": SAVE_VERSION,
@@ -54,19 +56,36 @@ DEFAULTS = {
     # completed days, the dict keeps the (cosmetic) choice made on each one.
     "days_done": [],
     "day_choices": {},
+    # Workshop profile.  v4 adds sparks, purchased weapons and module levels.
+    "sparks": 0,
+    "owned_weapons": ["impulse"],
+    "active_weapon": "impulse",
+    "ship_upgrades": {
+        "armor": 0,
+        "engine": 0,
+        "shield": 0,
+        "weapon": 0,
+    },
+    "station_upgrades": {
+        "oxygen": 0,
+        "manipulator": 0,
+        "circuit": 0,
+    },
 }
 
 
 def load(path: str | None = None) -> dict:
     path = path or DEFAULT_PATH
-    data = dict(DEFAULTS)
+    data = copy.deepcopy(DEFAULTS)
     try:
         with open(path, "r", encoding="utf-8") as fh:
             raw = json.load(fh)
         if isinstance(raw, dict):
             for key, default in DEFAULTS.items():
                 value = raw.get(key, default)
-                if isinstance(default, int) and not isinstance(value, bool):
+                # sparks is sanitised by progression: keep the raw value so
+                # strings like "12" and booleans cannot slip through int().
+                if key != "sparks" and isinstance(default, int) and not isinstance(value, bool):
                     try:
                         value = int(value)
                     except (TypeError, ValueError):
@@ -106,6 +125,10 @@ def load(path: str | None = None) -> dict:
         for day, choice in choices.items()
         if str(day) in ("1", "2", "3") and isinstance(choice, str)
     }
+
+    # Version 4 adds the workshop profile.  Missing/invalid fields fall back to
+    # the default workshop without touching campaign progress.
+    progression.sanitize_profile(data)
     return data
 
 

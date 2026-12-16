@@ -8,6 +8,7 @@ import random
 import pygame
 
 from . import art
+from . import progression
 from . import save as save_mod
 from . import scenes
 from . import settings as S
@@ -188,6 +189,7 @@ class App:
         self.progress = save_mod.load(save_path)
         self.stats = RunStats()
         self.current_watch = 1
+        self.test_run = False
         self.held: set[int] = set()
         self.running = True
         self.fade = 0.0
@@ -542,16 +544,30 @@ class App:
     def reset_run(self) -> None:
         self.stats = RunStats()
 
+    def _bank_sparks(self, scene, amount) -> None:
+        """Add a finished run's provisional sparks to the wallet exactly once."""
+        if getattr(scene, "_sparks_banked", False):
+            return
+        scene._sparks_banked = True
+        if getattr(self, "test_run", False):
+            return
+        amount = max(0, int(amount or 0))
+        if amount:
+            self.progress["sparks"] = progression.sparks(self.progress) + amount
+
     # -- flow ----------------------------------------------------------
     def new_game(self) -> None:
         self.reset_run()
         self.current_watch = 1
+        self.test_run = False
         # A fresh campaign starts from the first watch again; otherwise the
         # menu's "continue" would jump straight back to the furthest watch.
         self.progress["unlocked"] = 1
         # A fresh campaign plays every station day again.
         self.progress["days_done"] = []
         self.progress["day_choices"] = {}
+        # Workshop progress belongs to the campaign being replaced.
+        progression.reset_workshop(self.progress)
         self._save()
         self.go(lambda: scenes.CutsceneScene(
             self, story.PROLOGUE, lambda: self.start_watch(1),
@@ -561,6 +577,7 @@ class App:
 
     def continue_game(self) -> None:
         self.reset_run()
+        self.test_run = False
         start = max(1, min(S.WATCH_COUNT, self.progress["unlocked"]))
         self.current_watch = start
         # A day belongs to the watch it leads into.  Days whose window is
@@ -575,6 +592,7 @@ class App:
 
     def start_watch(self, index: int, intro: bool = True) -> None:
         index = max(1, min(S.WATCH_COUNT, index))
+        self.test_run = False
         self.current_watch = index
         self.stats.watch = index
         lines = story.INTROS.get(index)
@@ -607,6 +625,7 @@ class App:
         self.stats.watch = watch
 
         p = self.progress
+        self._bank_sparks(scene, result.get("sparks", 0))
         p["unlocked"] = max(p["unlocked"], min(S.WATCH_COUNT, watch + 1))
         p["best_score"] = max(p["best_score"], self.stats.score)
         p["best_shards"] = max(p["best_shards"], self.stats.shards)
@@ -655,6 +674,7 @@ class App:
     def start_day(self, day: int, next_watch: int, briefing: bool = True) -> None:
         day = max(1, min(3, day))
         next_watch = max(1, min(S.WATCH_COUNT, next_watch))
+        self.test_run = False
         self.current_watch = next_watch
         self.stats.watch = next_watch
         self.go(lambda: station.DayShiftScene(self, day, next_watch, briefing=briefing))
@@ -671,6 +691,7 @@ class App:
         p["days_done"] = sorted(days)
         choices = p.setdefault("day_choices", {})
         choices[str(day)] = scene.choice or "none"
+        self._bank_sparks(scene, getattr(scene, "sparks", 0))
 
         self.stats.shards += station_story.DAY_REWARD_SHARDS
         self.stats.score += station_story.DAY_REWARD_SCORE
@@ -715,6 +736,7 @@ class App:
             "kills": self.stats.kills + snapshot.get("kills", 0),
             "shards": self.stats.shards + snapshot.get("shards", 0),
             "best_combo": max(self.stats.best_combo, snapshot.get("best_combo", 1)),
+            "sparks": snapshot.get("sparks", 0),
             "reason": reason,
         }
         p = self.progress
@@ -754,6 +776,7 @@ class App:
 
     def quit_to_menu(self) -> None:
         self.reset_run()
+        self.test_run = False
         self.progress = save_mod.load(self.save_path)
         self.go(lambda: scenes.TitleScene(self), fade=False)
 

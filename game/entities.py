@@ -261,7 +261,11 @@ class Player:
                 surf.blit(ghost, (x - ghost.get_width() // 2 - int(self.dash_dir.x * i * 10),
                                   y - ghost.get_height() // 2 - int(self.dash_dir.y * i * 10)))
         thrust = 1.0 if self.vel.length_squared() > 0 else 0.55
-        art.draw_engine(surf, x, y + 14, self.t, thrust)
+        # Keep the exhaust anchored to the rotated tail instead of a fixed
+        # screen-down offset, and pass the tilt so the jets lean with the hull.
+        engine_x = x - math.sin(self.nose_tilt) * 14
+        engine_y = y + math.cos(self.nose_tilt) * 14
+        art.draw_engine(surf, engine_x, engine_y, self.t, thrust, tilt)
         art.draw_ship_hit(surf, (x, y), self.lean, self.hit_flash, tilt)
         if self.shield > 0:
             art.draw_shield(surf, (x, y), self.t, self.shield)
@@ -313,10 +317,9 @@ class Meteor:
         x = int(self.pos.x) - spr.get_width() // 2
         y = int(self.pos.y) - spr.get_height() // 2
         cx, cy = int(self.pos.x), int(self.pos.y)
-        # Warm back-light plus a 1px ink backing ring: meteors pop cleanly off
-        # the calm watch sky, even the small ones.
+        # Warm back-light keeps meteors popping off the calm watch sky
+        # without an ink outline around the rock.
         art.blit_glow(surf, self.pos.x, self.pos.y, self.radius + 7, S.AMBER, 42)
-        pygame.draw.circle(surf, S.INK, (cx, cy), self.radius + 1)
         surf.blit(spr, (x, y))
         if self.size == "large":
             # burning core peeking through cracks

@@ -21,7 +21,7 @@ import pygame  # noqa: E402
 
 from game import app as app_mod  # noqa: E402
 from game import art, scenes, settings as S, story  # noqa: E402
-from game import font, level_select, station  # noqa: E402
+from game import font, level_select, station, workshop  # noqa: E402
 from game.entities import Bullet, Harvester, Herald, Meteor, Pickup, Ram, Seeker, Shepherd  # noqa: E402
 from game.waves import LEVEL_BY_INDEX  # noqa: E402
 
@@ -477,6 +477,68 @@ def shot_credits(app, out):
     save(app, out, "credits.png")
 
 
+def _seed_workshop_profile(app) -> None:
+    """Representative mid-campaign profile for the workshop screenshots."""
+    app.progress["unlocked"] = 12
+    app.progress["sparks"] = 345
+    app.progress["owned_weapons"] = ["impulse", "fan"]
+    app.progress["active_weapon"] = "fan"
+    app.progress["ship_upgrades"] = {"armor": 2, "engine": 1, "shield": 1, "weapon": 0}
+    app.progress["station_upgrades"] = {"oxygen": 1, "manipulator": 1, "circuit": 0}
+
+
+def shot_workshop_tab(app, out, tab: int, name: str) -> None:
+    _seed_workshop_profile(app)
+    scene = workshop.WorkshopScene(app)
+    app.scene = scene
+    scene.on_enter()
+    scene.t = 1.6
+    scene.panel.t = 0.4
+    scene.panel.tab = tab
+    scene.panel.row_index = 0
+    scene.panel.update(0.05)
+    save(app, out, name)
+
+
+def shot_workshop_weapons(app, out) -> None:
+    shot_workshop_tab(app, out, 0, "workshop_weapons.png")
+
+
+def shot_workshop_ship(app, out) -> None:
+    shot_workshop_tab(app, out, 1, "workshop_ship.png")
+
+
+def shot_workshop_station(app, out) -> None:
+    shot_workshop_tab(app, out, 2, "workshop_station.png")
+
+
+def shot_workshop_station_overlay(app, out) -> None:
+    _seed_workshop_profile(app)
+    scene = station.DayShiftScene(app, 1, 5, briefing=True)
+    app.scene = scene
+    scene.briefing_index = 1
+    scene.briefing_reveal = 999
+    scene.t = 2.0
+    scene.open_workshop()
+    panel = scene.workshop
+    panel.tab = 2
+    panel.row_index = 0
+    panel.activate()  # buy the second oxygen level for live feedback
+    panel.update(0.12)
+    save(app, out, "workshop_station_overlay.png")
+
+
+def shot_new_game_confirm(app, out) -> None:
+    _seed_workshop_profile(app)
+    scene = scenes.TitleScene(app)
+    app.scene = scene
+    scene.on_enter()
+    scene.t = 2.2
+    scene.selected = scene.options.index("НОВАЯ ИГРА")
+    scene.activate()
+    save(app, out, "new_game_confirm.png")
+
+
 def main() -> None:
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "screenshots")
     os.makedirs(out, exist_ok=True)
@@ -508,6 +570,11 @@ def main() -> None:
     shot_ending(app, out)
     shot_ending_echo(app, out)
     shot_credits(app, out)
+    shot_workshop_weapons(app, out)
+    shot_workshop_ship(app, out)
+    shot_workshop_station(app, out)
+    shot_workshop_station_overlay(app, out)
+    shot_new_game_confirm(app, out)
     pygame.quit()
 
 

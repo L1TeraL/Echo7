@@ -369,36 +369,86 @@ def draw_crosshair(surf: pygame.Surface, x: float, y: float, t: float,
     surf.fill(S.WHITE, (cx - 1, cy - 1, 2, 2))
 
 
-def draw_engine(surf: pygame.Surface, x: float, y: float, t: float, thrust: float = 1.0) -> None:
-    """Twin flickering plasma jets with a hot core and soft additive bloom."""
+def draw_engine(surf: pygame.Surface, x: float, y: float, t: float, thrust: float = 1.0,
+                tilt_deg: float = 0.0) -> None:
+    """Twin flickering plasma jets with a hot core and soft additive bloom.
+
+    ``tilt_deg`` rotates the twin nozzles and flame direction with the hull
+    (positive leans the nose towards screen-right).  The default ``0.0``
+    preserves the classic straight-down exhaust.
+    """
+    tilt = float(tilt_deg or 0.0)
+    if abs(tilt) > 0.05:
+        ang = math.radians(tilt)
+        sin_a, cos_a = math.sin(ang), math.cos(ang)
+
+        def rot(dx: float, dy: float) -> tuple[float, float]:
+            return dx * cos_a - dy * sin_a, dx * sin_a + dy * cos_a
+
+    else:
+        ang = 0.0
+        sin_a, cos_a = 0.0, 1.0
+
+        def rot(dx: float, dy: float) -> tuple[float, float]:
+            return dx, dy
+
     flick = 0.62 + 0.28 * math.sin(t * 44.0) + 0.12 * math.sin(t * 97.0 + 1.3)
     flick = max(0.35, min(1.0, flick))
     for dx in (-4, 4):
         length = max(3, int((8 + 3 * thrust) * flick * thrust))
-        cx = int(x + dx)
-        # cool plasma sheath, warm outer flame, white-hot core
-        pygame.draw.polygon(
-            surf, P.CYAN[2],
-            [(cx - 3, int(y)), (cx + 3, int(y)), (cx, int(y + length + 3))],
-        )
-        pygame.draw.polygon(
-            surf, S.AMBER_DIM,
-            [(cx - 2, int(y)), (cx + 2, int(y)), (cx, int(y + length + 1))],
-        )
-        core = max(2, length - 1)
-        pygame.draw.polygon(
-            surf, S.AMBER,
-            [(cx - 1, int(y)), (cx + 1, int(y)), (cx, int(y + core))],
-        )
-        if length >= 4:
-            pygame.draw.line(surf, S.AMBER_HOT, (cx, int(y)), (cx, int(y + max(2, length // 2 + 1))), 2)
-            surf.fill(S.WHITE, (cx - 1, int(y), 2, 3))
-        # stray plasma sparks below the nozzle
-        if (int(t * 31) + dx) % 3 == 0:
-            surf.fill(P.CYAN[4], (cx, int(y + length + 2), 1, 2))
-    blit_glow(surf, x, y + 4, 17, S.AMBER, 52 if thrust > 0.4 else 28)
-    blit_glow(surf, x, y + 2, 8, P.CYAN[3], 42 if thrust > 0.4 else 22)
-    blit_glow(surf, x, y + 1, 5, S.AMBER_HOT, 56 if thrust > 0.4 else 32)
+        # Local nozzle offset rotates with the hull; flames point along the
+        # local +y axis rotated by the same tilt.
+        ox, oy = rot(dx, 0.0)
+        bx, by = x + ox, y + oy
+        # Perpendicular (local +x) and exhaust axis (local +y) in screen space.
+        px, py = cos_a, sin_a
+        fx, fy = -sin_a, cos_a
+        if abs(tilt) <= 0.05:
+            cx = int(round(bx))
+            iy = int(round(by))
+            pygame.draw.polygon(
+                surf, P.CYAN[2],
+                [(cx - 3, iy), (cx + 3, iy), (cx, iy + length + 3)],
+            )
+            pygame.draw.polygon(
+                surf, S.AMBER_DIM,
+                [(cx - 2, iy), (cx + 2, iy), (cx, iy + length + 1)],
+            )
+            core = max(2, length - 1)
+            pygame.draw.polygon(
+                surf, S.AMBER,
+                [(cx - 1, iy), (cx + 1, iy), (cx, iy + core)],
+            )
+            if length >= 4:
+                pygame.draw.line(surf, S.AMBER_HOT, (cx, iy), (cx, iy + max(2, length // 2 + 1)), 2)
+                surf.fill(S.WHITE, (cx - 1, iy, 2, 3))
+            if (int(t * 31) + dx) % 3 == 0:
+                surf.fill(P.CYAN[4], (cx, iy + length + 2, 1, 2))
+        else:
+
+            def pt(off: float, along: float) -> tuple[int, int]:
+                sx = bx + px * off + fx * along
+                sy = by + py * off + fy * along
+                return int(round(sx)), int(round(sy))
+
+            pygame.draw.polygon(surf, P.CYAN[2], [pt(-3, 0), pt(3, 0), pt(0, length + 3)])
+            pygame.draw.polygon(surf, S.AMBER_DIM, [pt(-2, 0), pt(2, 0), pt(0, length + 1)])
+            core = max(2, length - 1)
+            pygame.draw.polygon(surf, S.AMBER, [pt(-1, 0), pt(1, 0), pt(0, core)])
+            if length >= 4:
+                pygame.draw.line(surf, S.AMBER_HOT, pt(0, 0), pt(0, max(2, length // 2 + 1)), 2)
+                hx, hy = pt(0, 0)
+                pygame.draw.line(surf, S.WHITE, (hx - 1, hy), (hx + 1, hy), 1)
+                pygame.draw.line(surf, S.WHITE, (hx, hy), (hx, hy + 2), 1)
+            if (int(t * 31) + dx) % 3 == 0:
+                sx, sy = pt(0, length + 2)
+                surf.fill(P.CYAN[4], (sx, sy, 1, 2))
+    gx, gy = rot(0.0, 4.0)
+    gx2, gy2 = rot(0.0, 2.0)
+    gx3, gy3 = rot(0.0, 1.0)
+    blit_glow(surf, x + gx, y + gy, 17, S.AMBER, 52 if thrust > 0.4 else 28)
+    blit_glow(surf, x + gx2, y + gy2, 8, P.CYAN[3], 42 if thrust > 0.4 else 22)
+    blit_glow(surf, x + gx3, y + gy3, 5, S.AMBER_HOT, 56 if thrust > 0.4 else 32)
 
 
 def draw_fast_meteor(surf: pygame.Surface, points, ttl: float, alive: bool = True) -> None:
@@ -536,7 +586,6 @@ def _meteor_base(size: str, variant: int, seed_extra: int = 0) -> pygame.Surface
         wob = 1.0 + rng.uniform(-0.26, 0.18)
         points.append((cx + math.cos(ang) * radius * wob, cy + math.sin(ang) * radius * wob))
     pygame.draw.polygon(surf, S.STEEL_DARK, points)
-    pygame.draw.polygon(surf, S.INK, points, 1)
     inner = [(cx + (px - cx) * 0.72, cy + (py - cy) * 0.72) for px, py in points]
     pygame.draw.polygon(surf, S.STEEL_MID, inner)
     # craters

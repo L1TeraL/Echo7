@@ -8,6 +8,7 @@ import pygame
 
 from . import art
 from . import font
+from . import progression
 from . import settings as S
 from . import story
 from .entities import (
@@ -260,6 +261,8 @@ class TitleScene(Scene):
         )
         self.selected = 0
         self.blink = 0.0
+        self.confirm_new_game = False
+        self.confirm_choice = 0
         self.options: list[str] = []
         self.rebuild_options()
 
@@ -268,7 +271,7 @@ class TitleScene(Scene):
         opts = []
         if unlocked > 1:
             opts.append("ПРОДОЛЖИТЬ ВАХТУ")
-        opts += ["НОВАЯ ИГРА", "УПРАВЛЕНИЕ", "НАСТРОЙКИ", "ВЫХОД"]
+        opts += ["НОВАЯ ИГРА", "МАСТЕРСКАЯ", "УПРАВЛЕНИЕ", "НАСТРОЙКИ", "ВЫХОД"]
         self.options = opts
         self.selected = min(self.selected, len(opts) - 1)
 
@@ -314,6 +317,23 @@ class TitleScene(Scene):
     def handle_event(self, event) -> None:
         if event.type != pygame.KEYDOWN:
             return
+        if self.confirm_new_game:
+            if event.key in (pygame.K_LEFT, pygame.K_a, pygame.K_RIGHT, pygame.K_d,
+                             pygame.K_UP, pygame.K_w, pygame.K_DOWN, pygame.K_s):
+                self.confirm_choice = 1 - self.confirm_choice
+                self.app.audio.play("ui")
+            elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+                if self.confirm_choice == 1:
+                    self.confirm_new_game = False
+                    self.app.audio.play("ui_big")
+                    self.app.new_game()
+                else:
+                    self.confirm_new_game = False
+                    self.app.audio.play("ui")
+            elif event.key in (pygame.K_ESCAPE, pygame.K_q):
+                self.confirm_new_game = False
+                self.app.audio.play("ui")
+            return
         if self.help_open:
             if event.key in (pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_SPACE, pygame.K_h):
                 self.help_open = False
@@ -352,7 +372,15 @@ class TitleScene(Scene):
         if choice == "ПРОДОЛЖИТЬ ВАХТУ":
             self.app.continue_game()
         elif choice == "НОВАЯ ИГРА":
-            self.app.new_game()
+            if progression.has_workshop_progress(self.app.progress):
+                self.confirm_new_game = True
+                self.confirm_choice = 0
+            else:
+                self.app.new_game()
+        elif choice == "МАСТЕРСКАЯ":
+            from . import workshop
+
+            self.app.go(lambda: workshop.WorkshopScene(self.app), fade=False)
         elif choice == "УПРАВЛЕНИЕ":
             self.help_open = True
         elif choice == "НАСТРОЙКИ":
@@ -421,7 +449,8 @@ class TitleScene(Scene):
             a = int(22 + 178 * (i / (band_h - 1)) ** 1.7)
             pygame.draw.line(band, (*S.VOID, a), (0, i), (S.WIDTH, i))
         surf.blit(band, (0, S.HEIGHT - band_h))
-        font.draw(surf, f"СЧЁТ {self.app.progress['best_score']:06d}   ОСКОЛКИ {self.app.progress['best_shards']}   КОНЦОВКИ {endings}/3",
+        sparks = progression.sparks(self.app.progress)
+        font.draw(surf, f"СЧЁТ {self.app.progress['best_score']:06d}   ОСКОЛКИ {self.app.progress['best_shards']}   ИСКРЫ {sparks}   КОНЦОВКИ {endings}/3",
                   10, S.HEIGHT - 23, S.STEEL, shadow=S.INK)
         font.draw(surf, f"ОТКРЫТО ВАХТ: {unlocked}/{S.WATCH_COUNT}", S.WIDTH - 10, S.HEIGHT - 23, S.STEEL, 1, "right", shadow=S.INK)
         if int(self.t * 2) % 2 == 0:
@@ -431,6 +460,42 @@ class TitleScene(Scene):
             self.draw_help(surf)
         if self.settings_open:
             self.draw_settings(surf)
+        if self.confirm_new_game:
+            self.draw_new_game_confirm(surf)
+
+    def draw_new_game_confirm(self, surf: pygame.Surface) -> None:
+        shade = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
+        shade.fill((*S.VOID, 175))
+        surf.blit(shade, (0, 0))
+        box = pygame.Rect(120, 92, 400, 170)
+        chamfer_panel(surf, box, S.DEEP, 238, S.CYAN_DIM, 4, S.AMBER)
+        font.draw(surf, "НОВАЯ ИГРА", box.centerx, box.y + 14, S.AMBER, 1,
+                  "center", shadow=S.INK)
+        pygame.draw.line(surf, S.CYAN_DARK, (box.x + 18, box.y + 30),
+                         (box.right - 18, box.y + 30), 1)
+        font.draw(surf, "ИСКРЫ, ОРУЖИЕ И МОДУЛИ БУДУТ ПОТЕРЯНЫ.",
+                  box.centerx, box.y + 44, S.WHITE, 1, "center", shadow=S.INK)
+        font.draw(surf, "КАМПАНИЯ НАЧНЁТСЯ ЗАНОВО, РЕКОРДЫ СОХРАНЯТСЯ.",
+                  box.centerx, box.y + 58, S.HUD_MUTED, 1, "center")
+        options = ("ОТМЕНА", "СБРОСИТЬ")
+        for i, label in enumerate(options):
+            bw = 132
+            bx = box.centerx - bw - 8 if i == 0 else box.centerx + 8
+            by = box.y + 92
+            sel = i == self.confirm_choice
+            fill = S.CYAN_DARK if sel else S.VOID
+            border = S.CYAN if sel else S.STEEL_DARK
+            if i == 1 and sel:
+                fill = S.RED_DIM
+                border = S.RED
+            pygame.draw.rect(surf, fill, (bx, by, bw, 20))
+            pygame.draw.rect(surf, border, (bx, by, bw, 20), 1)
+            font.draw(surf, label, bx + bw // 2, by + 6,
+                      S.WHITE if sel else S.HUD_MUTED, 1, "center", shadow=S.INK)
+        font.draw(surf, "←→ ВЫБОР   ENTER — ПОДТВЕРДИТЬ   ESC — ОТМЕНА",
+                  box.centerx, box.bottom - 32, S.STEEL_MID, 1, "center")
+        font.draw(surf, "ОТМЕНА НИЧЕГО НЕ МЕНЯЕТ",
+                  box.centerx, box.bottom - 18, S.CYAN_DIM, 1, "center")
 
     def draw_settings(self, surf: pygame.Surface) -> None:
         shade = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
@@ -948,6 +1013,10 @@ class PlayScene(Scene):
         self.colony_hull = self.colony_max
         self.score = 0
         self.shards = 0
+        self.sparks = 0
+        self._watch_bonus_awarded = False
+        self._boss_sparks_awarded = False
+        self._sparks_banked = False
         self.kills = 0
         self.combo = 0
         self.combo_t = 0.0
@@ -1123,10 +1192,20 @@ class PlayScene(Scene):
         if self.multiplier > 1 or base_score >= 60:
             self.fx.floater(x, y - 6, f"+{gained}", color, 0.7, 1)
 
+    def add_sparks(self, amount: int, x: float | None = None,
+                   y: float | None = None, show: bool = False) -> None:
+        amount = max(0, int(amount or 0))
+        if amount <= 0:
+            return
+        self.sparks += amount
+        if show and x is not None and y is not None:
+            self.fx.floater(x, y - 8, f"+{amount} ИСКР", S.CYAN, 0.8, 1)
+
     def kill_meteor(self, m: Meteor) -> None:
         explosion_burst(self.fx, m.pos.x, m.pos.y, m.size)
         self.sfx("explode", 0.45)
         self.add_kill(m.score, m.pos.x, m.pos.y, S.AMBER)
+        self.add_sparks({"small": 1, "medium": 2, "large": 4}.get(m.size, 0))
         if m.size == "large":
             for dx in (-9, 9):
                 child = Meteor(m.pos.x + dx, "medium", speed=random.uniform(56, 80) * S.WORLD_SCALE, drift=dx * 0.8 * S.WORLD_SCALE)
@@ -1144,6 +1223,15 @@ class PlayScene(Scene):
         self.fx.impact(e.pos.x, e.pos.y, S.AMBER, 0.9, 0.14)
         self.sfx("explode", 0.5)
         self.add_kill(e.score, e.pos.x, e.pos.y, S.MAGENTA)
+        reward = {
+            "seeker": 2,
+            "herald": 4,
+            "ram": 3,
+            "fragment": 1,
+        }.get(getattr(e, "kind", ""), 0)
+        if getattr(e, "elite", None):
+            reward += 3
+        self.add_sparks(reward)
         e.drop(self)
         if (
             self.level.index >= 10
@@ -1166,6 +1254,11 @@ class PlayScene(Scene):
         self.fx.impact(b.pos.x, b.pos.y, S.MAGENTA, 1.4, 0.25)
         self.fx.flash = 0.8
         self.sfx("explode_big")
+        if not self._boss_sparks_awarded:
+            self._boss_sparks_awarded = True
+            boss_kind = getattr(b, "kind", "")
+            self.add_sparks(60 if boss_kind == "harvester" else 100,
+                            b.pos.x, b.pos.y, show=True)
         self.boss = None
         self.boss_warn = 0.0
         self.hazards.clear()
@@ -1272,6 +1365,15 @@ class PlayScene(Scene):
             "dash": bool(held & {pygame.K_LSHIFT, pygame.K_RSHIFT}),
         }
 
+    def _enter_cleared(self) -> None:
+        if self.state == "cleared":
+            return
+        self.state = "cleared"
+        self.clear_t = 0.0
+        if not self._watch_bonus_awarded:
+            self._watch_bonus_awarded = True
+            self.add_sparks(10 + 2 * self.level.index)
+
     def update(self, dt: float) -> None:
         super().update(dt)
         self._sync_cursor()
@@ -1352,8 +1454,7 @@ class PlayScene(Scene):
         # completion conditions
         if not self.level.boss:
             if self.spawner.stopped and not self.enemies and not self.meteors:
-                self.state = "cleared"
-                self.clear_t = 0.0
+                self._enter_cleared()
                 self.sfx("ui_big")
         else:
             if self.spawner.boss_spawned and self.boss is None and self.state == "play" and self.finale_t <= 0:
@@ -1380,8 +1481,7 @@ class PlayScene(Scene):
                 self.fx.explosion(x, y, random.choice((S.AMBER, S.MAGENTA, S.WHITE)), 0.9, 0.25)
                 self.sfx("explode", 0.35)
             if self.finale_t <= 0:
-                self.state = "cleared"
-                self.clear_t = 0.0
+                self._enter_cleared()
 
     def update_bullets(self, dt: float) -> None:
         for b in self.bullets:
@@ -1536,6 +1636,7 @@ class PlayScene(Scene):
             "best_combo": self.best_combo,
             "colony": self.colony_hull,
             "boss_cleared": self.boss_cleared,
+            "sparks": self.sparks,
         }
 
     # -- drawing -------------------------------------------------------
@@ -1680,7 +1781,14 @@ class PlayScene(Scene):
         pygame.draw.line(surf, S.CYAN_DARK, (cx + tw // 2 + 4, 8), (cx + tw // 2 + 14, 8), 1)
         surf.fill(S.AMBER, (cx - tw // 2 - 16, 8, 1, 1))
         surf.fill(S.AMBER, (cx + tw // 2 + 16, 8, 1, 1))
-        font.draw(surf, f"◆ {self.shards}", cx, 14, S.HUD_MAGENTA, 1, "center", shadow=S.INK)
+        shard_label = f"◆ {self.shards}"
+        spark_label = f"ИСКРЫ {self.sparks}"
+        gap = 14
+        total_w = font.text_width(shard_label, 1) + gap + font.text_width(spark_label, 1)
+        sx = cx - total_w // 2
+        font.draw(surf, shard_label, sx, 14, S.HUD_MAGENTA, 1, shadow=S.INK)
+        font.draw(surf, spark_label, sx + font.text_width(shard_label, 1) + gap, 14,
+                  S.AMBER, 1, shadow=S.INK)
 
         # boss bar on its own dark plate so the beacon beam never washes it out
         if self.boss is not None:
@@ -1769,8 +1877,9 @@ class PlayScene(Scene):
         font.draw(surf, "ВАХТА ПРОЙДЕНА", S.WIDTH / 2, 118, S.HUD_GREEN, 2, "center", shadow=S.INK)
         font.draw(surf, f"СЧЁТ {self.score:06d}", S.WIDTH / 2, 146, S.WHITE, 1, "center")
         font.draw(surf, f"ОСКОЛКИ {self.shards}   ЛУЧШЕЕ КОМБО x{self.best_combo}", S.WIDTH / 2, 164, S.STEEL, 1, "center")
+        font.draw(surf, f"+{self.sparks} ИСКР", S.WIDTH / 2, 180, S.AMBER, 1, "center", shadow=S.INK)
         if self.level.index < S.WATCH_COUNT:
-            font.draw(surf, f"ДАЛЬШЕ: ВАХТА {self.level.index + 1}", S.WIDTH / 2, 188, S.AMBER, 1, "center")
+            font.draw(surf, f"ДАЛЬШЕ: ВАХТА {self.level.index + 1}", S.WIDTH / 2, 200, S.AMBER, 1, "center")
 
     def draw_pause(self, surf: pygame.Surface) -> None:
         shade = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
@@ -1832,12 +1941,13 @@ class GameOverScene(Scene):
         font.draw(surf, "СИГНАЛ ПОТЕРЯН", S.WIDTH / 2 - ox, 88, S.MAGENTA_DIM, 3, "center")
         reason = "КОРПУС РАЗРУШЕН" if self.reason == "hull" else "КОЛОНИЯ ПОТЕРЯНА"
         font.draw(surf, reason, S.WIDTH / 2, 120, S.STEEL, 1, "center")
-        panel(surf, (120, 142, S.WIDTH - 240, 68), 150, S.RED_DIM)
+        panel(surf, (120, 142, S.WIDTH - 240, 72), 150, S.RED_DIM)
         rows = [
             ("ВАХТА", f"{self.stats.get('watch', 1)}/{S.WATCH_COUNT}"),
             ("СЧЁТ", f"{self.stats.get('score', 0):06d}"),
             ("УНИЧТОЖЕНО", str(self.stats.get("kills", 0))),
             ("ОСКОЛКИ", str(self.stats.get("shards", 0))),
+            ("ИСКРЫ", f"{self.stats.get('sparks', 0)} НЕ ЗАЧТЕНЫ"),
         ]
         y = 150
         for label, value in rows:
