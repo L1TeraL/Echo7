@@ -532,6 +532,7 @@ class TitleScene(Scene):
             ("МЫШЬ", "ПРИЦЕЛ 360 ГРАДУСОВ"),
             ("SHIFT", "РЫВОК (НЕУЯЗВИМОСТЬ)"),
             ("CTRL / X", "ТОЧНЫЙ ХОД"),
+            ("1–4 — СМЕНА ОРУЖИЯ", "В АКТИВНОМ БОЮ"),
             ("ESC / P", "ПАУЗА"),
             ("Q", "ВЫХОД В МЕНЮ ИЗ ПАУЗЫ"),
             ("M / F11", "ЗВУК / ПОЛНЫЙ ЭКРАН"),
@@ -976,11 +977,18 @@ class PlayScene(Scene):
         self.bloom = 62
         self.score_shown = 0.0
         self.fx = Fx()
-        self.player = Player()
-        # Late watches get a slightly tougher hull so a single mistake in a
-        # crowded sky does not end an otherwise clean run.
-        self.player.max_hull = level.player_hull
-        self.player.hull = level.player_hull
+        ship = progression.ship_stats(app.progress)
+        self.player = Player(
+            weapon=progression.active_weapon(app.progress),
+            fire_rate_mult=ship["fire_rate_mult"],
+            bullet_speed_mult=ship["bullet_speed_mult"],
+            dash_cooldown_mult=ship["dash_cd_mult"],
+            shield_cap=ship["shield_cap"],
+            start_shield=ship["start_shield"],
+        )
+        # Armor adds directly to this watch's base hull; LEVELS stays untouched.
+        self.player.max_hull = level.player_hull + ship["armor_bonus"]
+        self.player.hull = self.player.max_hull
         self.spawner = Spawner(level)
         self.bullets: list[Bullet] = []
         self.meteors: list[Meteor] = []
@@ -1327,8 +1335,34 @@ class PlayScene(Scene):
         except (pygame.error, AttributeError, TypeError):
             return False
 
+    def _switch_weapon(self, weapon_id: str) -> bool:
+        """Switch to an owned weapon during active combat, keeping timers."""
+        owned = progression.owned_weapons(self.app.progress)
+        spec = progression.WEAPONS.get(weapon_id)
+        if spec is None or weapon_id not in owned:
+            return False
+        if self.player.weapon == weapon_id:
+            return False
+        self.player.weapon = weapon_id
+        self.player.fire_t = max(self.player.fire_t, 0.10)
+        # rapid_t / triple_t deliberately survive the switch; the saved
+        # active_weapon only selects the starter weapon of future watches.
+        self.sfx("ui")
+        return True
+
     def handle_event(self, event) -> None:
         if event.type != pygame.KEYDOWN:
+            return
+        hotkeys = (pygame.K_1, pygame.K_2, pygame.K_3, pygame.K_4)
+        if (
+            self.state == "play"
+            and not self.paused
+            and self.player.alive
+            and event.key in hotkeys
+        ):
+            weapon_id = progression.WEAPON_ORDER[hotkeys.index(event.key)]
+            self._switch_weapon(weapon_id)
+            self._sync_cursor()
             return
         if self.state == "boss_intro":
             if event.key in (pygame.K_ESCAPE,):
@@ -1483,9 +1517,53 @@ class PlayScene(Scene):
             if self.finale_t <= 0:
                 self._enter_cleared()
 
+    def _explode_plasma(self, x: float, y: float, radius: float | None = None,
+                        damage: int | None = None) -> None:
+        """Radial plasma blast: hits each live target at most once per burst.
+
+        Lists are snapshotted before damage so children spawned by a shattered
+        meteor are not also hit by the same explosion.
+        """
+        radius = float(36 if radius is None else radius)
+        damage = int(2 if damage is None else damage)
+        center = pygame.Vector2(x, y)
+        r2 = radius * radius
+        meteors = [m for m in self.meteors if m.alive]
+        enemies = [e for e in self.enemies if e.alive]
+        boss = self.boss if self.boss is not None and getattr(self.boss, "alive", True) else None
+        hit_meteors = [m for m in meteors if (m.pos - center).length_squared() <= r2]
+        hit_enemies = [e for e in enemies if (e.pos - center).length_squared() <= r2]
+        hit_boss = None
+        if boss is not None:
+            # Bosses use their larger hull radius just like ordinary hits.
+            if (boss.pos - center).length_squared() <= (radius + boss.radius) ** 2:
+                hit_boss = boss
+        for m in hit_meteors:
+            if m.alive:
+                m.damage(damage, self)
+        for e in hit_enemies:
+            if e.alive:
+                e.damage(damage, self)
+        if hit_boss is not None and hit_boss.alive and self.boss is hit_boss:
+            hit_boss.damage(damage, self)
+        # Cyan-white visual: expanding shock rings, hot sparks and a core flash.
+        self.fx.rings.append(Ring(x, y, max(8, int(radius)), 0.34, S.CYAN, 2))
+        self.fx.rings.append(Ring(x, y, max(5, int(radius * 0.55)), 0.22, S.WHITE, 1))
+        self.fx.spark(x, y, S.WHITE, 6, 150, 0.22, 1)
+        self.fx.spark(x, y, S.CYAN, 10, 110, 0.36, 2)
+        self.fx.impact(x, y, S.CYAN, 0.9, 0.10)
+        self.fx.flash = max(self.fx.flash, 0.07)
+        self.sfx("explode", 0.45)
+
     def update_bullets(self, dt: float) -> None:
         for b in self.bullets:
+            # A plasma slug detonated on contact is already dead; never run
+            # its life timer again (that would detonate it a second time).
+            if not b.alive:
+                continue
             b.update(dt)
+            if not b.alive and b.kind == "plasma" and b.expired:
+                self._explode_plasma(b.pos.x, b.pos.y, b.splash_radius, b.damage)
         self.bullets = [b for b in self.bullets if b.alive]
 
     def update_meteors(self, dt: float) -> None:
@@ -1495,6 +1573,8 @@ class PlayScene(Scene):
 
     def update_enemies(self, dt: float) -> None:
         for e in self.enemies:
+            if not e.alive:
+                continue
             e.update(dt, self)
             if e.alive and e.pos.y > S.GROUND_Y - 2:
                 e.alive = False
@@ -1529,33 +1609,47 @@ class PlayScene(Scene):
         px, py = player.pos
 
         # player bullets
-        for b in self.bullets:
+        for b in list(self.bullets):
             if not b.friendly or not b.alive:
                 continue
             bx, by = b.pos
-            hit = False
-            for m in self.meteors:
-                if m.alive and (m.pos - b.pos).length_squared() <= (m.radius + b.radius) ** 2:
-                    m.damage(b.damage, self)
+            targets: list[tuple[str, object]] = []
+            targets.extend(("meteor", m) for m in self.meteors if m.alive)
+            targets.extend(("enemy", e) for e in self.enemies if e.alive)
+            if self.boss is not None and getattr(self.boss, "alive", True):
+                targets.append(("boss", self.boss))
+            if b.kind == "plasma":
+                # First contact detonates the blob; it never deals direct
+                # damage.  Leaving the canvas is handled in Bullet.update.
+                for kind, target in targets:
+                    if (target.pos - b.pos).length_squared() <= (target.radius + b.radius) ** 2:
+                        b.alive = False
+                        self._explode_plasma(b.pos.x, b.pos.y, b.splash_radius, b.damage)
+                        break
+                continue
+            for kind, target in targets:
+                if not b.alive:
+                    break
+                if id(target) in b.hit_ids:
+                    continue
+                if not getattr(target, "alive", True):
+                    continue
+                if kind == "boss" and self.boss is not target:
+                    continue
+                if (target.pos - b.pos).length_squared() > (target.radius + b.radius) ** 2:
+                    continue
+                b.hit_ids.add(id(target))
+                target.damage(b.damage, self)
+                if kind == "meteor":
                     self.fx.impact(bx, by, S.AMBER, 0.55, 0.05)
-                    hit = True
-                    break
-            if hit:
-                b.alive = False
-                continue
-            for e in self.enemies:
-                if e.alive and (e.pos - b.pos).length_squared() <= (e.radius + b.radius) ** 2:
-                    e.damage(b.damage, self)
+                elif kind == "enemy":
                     self.fx.impact(bx, by, S.MAGENTA, 0.6, 0.06)
-                    hit = True
-                    break
-            if hit:
-                b.alive = False
-                continue
-            if self.boss is not None:
-                if (self.boss.pos - b.pos).length_squared() <= (self.boss.radius + b.radius) ** 2:
-                    self.boss.damage(b.damage, self)
+                else:
                     self.fx.impact(bx, by, S.MAGENTA, 0.75, 0.08)
+                # pierce counts extra targets after the first: 0 dies on hit,
+                # 2 survives two hits and dies on the third.
+                b.pierce -= 1
+                if b.pierce < 0:
                     b.alive = False
 
         # enemy bullets
@@ -1707,7 +1801,11 @@ class PlayScene(Scene):
             self.draw_clear_card(surf)
         if self.paused:
             self.draw_pause(surf)
-        if self.player.hull <= 30 and self.player.alive and self.state == "play":
+        if (
+            self.player.alive
+            and self.state == "play"
+            and self.player.hull <= self.player.max_hull * 0.30
+        ):
             a = int(34 + 24 * math.sin(self.t * 6))
             edge = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
             for i, depth in enumerate((1, 3, 6, 10)):
@@ -1727,9 +1825,11 @@ class PlayScene(Scene):
         font.draw(surf, "КОРПУС", 8, 5, S.HUD_MUTED, 1)
         col = S.GREEN if hull_ratio > 0.55 else (S.AMBER if hull_ratio > 0.28 else S.RED)
         segmented_bar(surf, 8, 13, 70, 4, hull_ratio, col, 10, S.CYAN_DARK)
-        # shield pips
-        for i in range(2):
-            cx = 85 + i * 8
+        # shield pips (linked to the bought shield module capacity)
+        shield_cap = max(1, int(getattr(self.player, "shield_cap", 2)))
+        step = 8 if shield_cap <= 2 else 7
+        for i in range(shield_cap):
+            cx = 85 + i * step
             c = S.CYAN if i < self.player.shield else S.CYAN_DARK
             pts = [(cx, 11), (cx + 4, 13), (cx + 2, 17), (cx, 15)]
             pygame.draw.polygon(surf, c, pts)
@@ -1819,6 +1919,14 @@ class PlayScene(Scene):
             for i in range(4):
                 hgt = 2 + int((math.sin(self.t * 9 + i * 1.7) * 0.5 + 0.5) * 4)
                 surf.fill(col, (S.WIDTH - 20 + i * 4, yy + 6 - hgt, 2, hgt))
+        if self.state == "play":
+            self.draw_weapon_plate(surf)
+
+    def draw_weapon_plate(self, surf: pygame.Surface) -> None:
+        plate = pygame.Rect(3, 51, 118, 13)
+        chamfer_panel(surf, plate, S.VOID, 206, S.CYAN_DARK, 2, S.CYAN_DIM)
+        name = progression.weapon_name(self.player.weapon)
+        font.draw(surf, f"ОРУЖИЕ: {name}", 8, 54, S.CYAN, 1, shadow=S.INK)
 
     def draw_boss_intro(self, surf: pygame.Surface) -> None:
         line = self._boss_intro_line()
@@ -1891,8 +1999,9 @@ class PlayScene(Scene):
             "← → / A D  ДВИЖЕНИЕ     ↑ ↓ / W S  ВЫСОТА",
             "МЫШЬ  ПРИЦЕЛ 360 ГРАДУСОВ  ЛКМ / ПРОБЕЛ / Z  ОГОНЬ",
             "SHIFT  РЫВОК           CTRL / X  ТОЧНЫЙ ХОД",
+            "1–4 — СМЕНА ОРУЖИЯ (КУПЛЕННОЕ)",
         ]
-        y = 132
+        y = 130
         for row in rows:
             font.draw(surf, row, S.WIDTH / 2, y, S.STEEL, 1, "center")
             y += 15

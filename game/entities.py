@@ -7,6 +7,7 @@ import random
 import pygame
 
 from . import art
+from . import progression
 from . import settings as S
 
 
@@ -15,9 +16,14 @@ from . import settings as S
 # ---------------------------------------------------------------------------
 
 class Bullet:
-    __slots__ = ("pos", "vel", "friendly", "damage", "color", "radius", "life", "alive")
+    __slots__ = (
+        "pos", "vel", "friendly", "damage", "color", "radius", "life", "alive",
+        "kind", "pierce", "hit_ids", "splash_radius", "direct_damage", "expired",
+    )
 
-    def __init__(self, x, y, vx, vy, friendly=True, damage=1, color=None, radius=2, life=2.4):
+    def __init__(self, x, y, vx, vy, friendly=True, damage=1, color=None, radius=2,
+                 life=2.4, kind="basic", pierce=0, hit_ids=None, splash_radius=0,
+                 direct_damage=None):
         self.pos = pygame.Vector2(x, y)
         self.vel = pygame.Vector2(vx, vy)
         self.friendly = friendly
@@ -26,32 +32,75 @@ class Bullet:
         self.radius = radius
         self.life = life
         self.alive = True
+        self.kind = kind
+        self.pierce = max(0, int(pierce))
+        self.hit_ids = set(hit_ids) if hit_ids is not None else set()
+        self.splash_radius = max(0, int(splash_radius))
+        if direct_damage is None:
+            direct_damage = 0 if kind == "plasma" else damage
+        self.direct_damage = direct_damage
+        self.expired = False
 
     def update(self, dt: float) -> None:
         self.pos += self.vel * dt
         self.life -= dt
-        if self.life <= 0 or self.pos.y < -12 or self.pos.y > S.HEIGHT + 12 or self.pos.x < -12 or self.pos.x > S.WIDTH + 12:
+        if self.kind == "plasma":
+            # A plasma slug that leaves the canvas vanishes without a blast.
+            out = (
+                self.pos.x < 0 or self.pos.x > S.WIDTH
+                or self.pos.y < 0 or self.pos.y > S.HEIGHT
+            )
+        else:
+            out = (
+                self.pos.y < -12 or self.pos.y > S.HEIGHT + 12
+                or self.pos.x < -12 or self.pos.x > S.WIDTH + 12
+            )
+        if out:
             self.alive = False
+        elif self.life <= 0:
+            self.alive = False
+            self.expired = True
 
     def draw(self, surf: pygame.Surface) -> None:
         x, y = int(self.pos.x), int(self.pos.y)
-        if self.friendly:
+        if self.friendly and self.kind == "plasma":
+            pulse = 0.5 + 0.5 * math.sin(self.life * 15.0 + self.pos.x * 0.01)
+            art.blit_glow(surf, x, y, 16, S.CYAN, int(72 + 30 * pulse))
+            art.blit_glow(surf, x, y, 9, S.WHITE, 74)
+            pygame.draw.circle(surf, S.CYAN_DARK, (x, y), 5)
+            pygame.draw.circle(surf, S.CYAN, (x, y), 4)
+            pygame.draw.circle(surf, S.WHITE, (x, y), 2)
+            ring_r = 6 + int(round(pulse * 2.0))
+            pygame.draw.circle(surf, S.WHITE if pulse > 0.5 else S.CYAN_DIM, (x, y), ring_r, 1)
+            if pulse > 0.35:
+                surf.fill(S.CYAN, (x - ring_r - 1, y, 2, 1))
+                surf.fill(S.CYAN, (x + ring_r, y, 2, 1))
+        elif self.friendly:
             # The tail trails along -vel so diagonal and downward shots read
             # correctly; straight-up bullets keep the familiar vertical look.
             speed = self.vel.length()
             direction = self.vel / speed if speed > 1e-6 else pygame.Vector2(0, -1)
             cx, cy = self.pos.x, self.pos.y
-            art.blit_glow(surf, x, y, 7, S.CYAN, 62)
+            is_lancet = self.pierce > 0 or self.damage >= 2
+            tail = 17 if is_lancet else 10
+            glow = 10 if is_lancet else 7
+            art.blit_glow(surf, x, y, glow, S.CYAN, 82 if is_lancet else 62)
 
             def along(dist: float) -> tuple[int, int]:
                 return int(round(cx + direction.x * dist)), int(round(cy + direction.y * dist))
 
-            pygame.draw.line(surf, S.CYAN_DARK, along(-10), along(-2), 1)
-            pygame.draw.line(surf, S.CYAN_DIM, along(-8), along(-1), 1)
-            pygame.draw.line(surf, S.CYAN, along(-5), along(0), 2)
-            # white-hot tip at the head
+            if is_lancet:
+                pygame.draw.line(surf, S.CYAN, along(-tail), along(-2), 3)
+                pygame.draw.line(surf, S.WHITE, along(-tail + 3), along(1), 1)
+                pygame.draw.line(surf, S.CYAN_DIM, along(-tail - 3), along(-6), 1)
+                pygame.draw.line(surf, S.WHITE, along(0), along(4), 2)
+            else:
+                pygame.draw.line(surf, S.CYAN_DARK, along(-10), along(-2), 1)
+                pygame.draw.line(surf, S.CYAN_DIM, along(-8), along(-1), 1)
+                pygame.draw.line(surf, S.CYAN, along(-5), along(0), 2)
+                # white-hot tip at the head
+                pygame.draw.line(surf, S.WHITE, along(1), along(3), 1)
             hx, hy = along(2.5)
-            pygame.draw.line(surf, S.WHITE, along(1), along(3), 1)
             surf.fill(S.WHITE, (hx, hy, 2, 2))
             if int(self.life * 30) % 3 == 0:
                 px, py = along(1)
@@ -75,12 +124,28 @@ class Bullet:
 # ---------------------------------------------------------------------------
 
 class Player:
-    def __init__(self, x: float = S.WIDTH / 2, y: float = 297.0):
+    def __init__(self, x: float = S.WIDTH / 2, y: float = 297.0,
+                 weapon="impulse", fire_rate_mult: float = 1.0,
+                 bullet_speed_mult: float = 1.0, dash_cooldown_mult: float = 1.0,
+                 shield_cap: int = 2, start_shield: int = 0):
         self.pos = pygame.Vector2(x, y)
         self.vel = pygame.Vector2()
         self.hull = S.PLAYER_HULL
         self.max_hull = S.PLAYER_HULL
-        self.shield = 0
+        self.weapon = progression.weapon_spec(weapon).id
+        self.fire_rate_mult = self._positive_mult(fire_rate_mult)
+        self.bullet_speed_mult = self._positive_mult(bullet_speed_mult)
+        self.dash_cooldown_mult = self._positive_mult(dash_cooldown_mult)
+        try:
+            shield_cap = int(shield_cap)
+        except (TypeError, ValueError):
+            shield_cap = 2
+        self.shield_cap = max(1, shield_cap)
+        try:
+            start_shield = int(start_shield)
+        except (TypeError, ValueError):
+            start_shield = 0
+        self.shield = max(0, min(self.shield_cap, start_shield))
         self.invuln = 0.0
         self.hit_flash = 0.0
         self.dash_t = 0.0
@@ -98,6 +163,16 @@ class Player:
         self.engine_t = 0.0
         self.afterimages: list[tuple[float, float, float, float, float]] = []
         self.after_t = 0.0
+
+    @staticmethod
+    def _positive_mult(value, default: float = 1.0) -> float:
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            return default
+        if value != value or value <= 0:
+            return default
+        return value
 
     # -- verbs ---------------------------------------------------------
     def hit(self, amount: int) -> bool:
@@ -127,7 +202,7 @@ class Player:
         elif kind == "triple":
             self.triple_t = S.TRIPLE_TIME
         elif kind == "shield":
-            self.shield = min(2, self.shield + 1)
+            self.shield = min(self.shield_cap, self.shield + 1)
 
     # -- simulation ----------------------------------------------------
     def update(self, dt: float, keys: dict, ctx, aim: pygame.Vector2 | None = None) -> None:
@@ -155,7 +230,7 @@ class Player:
                 d = pygame.Vector2(self.last_horizontal, 0)
             self.dash_dir = d.normalize()
             self.dash_t = S.PLAYER_DASH_TIME
-            self.dash_cd = S.PLAYER_DASH_COOLDOWN
+            self.dash_cd = S.PLAYER_DASH_COOLDOWN * self.dash_cooldown_mult
             self.invuln = max(self.invuln, S.PLAYER_INVULN_ON_DASH)
             ctx.fx.spark(self.pos.x, self.pos.y, S.CYAN, 10, 120, 0.35, 1)
             ctx.fx.shake.add(0.12)
@@ -215,8 +290,9 @@ class Player:
             self.fire(ctx)
 
     def fire(self, ctx) -> None:
-        cooldown = S.FIRE_COOLDOWN_RAPID if self.rapid_t > 0 else S.FIRE_COOLDOWN
-        self.fire_t = cooldown
+        spec = progression.weapon_spec(self.weapon)
+        base_cd = spec.rapid_cd if self.rapid_t > 0 else spec.cooldown
+        self.fire_t = base_cd / self.fire_rate_mult
         aim = self.aim if self.aim.length_squared() > 1e-9 else pygame.Vector2(0, -1)
         aim = aim.normalize()
         # Muzzle sits ahead of the ship along the aim; the classic vertical
@@ -227,13 +303,32 @@ class Player:
             x, y = self.pos.x + aim.x * 9, self.pos.y + aim.y * 9
         ctx.fx.muzzle(x, y, S.CYAN, aim.x, aim.y)
         if self.triple_t > 0:
-            directions = (aim.rotate(-11), aim, aim.rotate(11))
+            if spec.pellets > 1:
+                angles = (-spec.spread, -11, 0, 11, spec.spread)
+            else:
+                angles = (-11, 0, 11)
+        elif spec.pellets > 1:
+            angles = (-spec.spread, 0, spec.spread)
         else:
-            directions = (aim,)
-        for d in directions:
-            ctx.bullets.append(
-                Bullet(x, y, d.x * S.BULLET_SPEED, d.y * S.BULLET_SPEED)
-            )
+            angles = (0,)
+        speed = spec.speed * self.bullet_speed_mult
+        for angle in angles:
+            d = aim if angle == 0 else aim.rotate(angle)
+            if spec.id == "plasma":
+                ctx.bullets.append(
+                    Bullet(
+                        x, y, d.x * speed, d.y * speed,
+                        damage=spec.damage, radius=5, life=spec.life,
+                        kind="plasma", splash_radius=spec.splash_radius,
+                    )
+                )
+            else:
+                ctx.bullets.append(
+                    Bullet(
+                        x, y, d.x * speed, d.y * speed,
+                        damage=spec.damage, pierce=spec.pierce,
+                    )
+                )
         ctx.fx.spark(x, y, S.CYAN, 2, 40, 0.12, 1, spread=1.2,
                      direction=math.atan2(aim.y, aim.x))
         ctx.sfx("shoot")
