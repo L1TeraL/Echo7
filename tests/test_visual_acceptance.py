@@ -58,6 +58,39 @@ def test_postprocess_fits_budget(app) -> None:
     assert statistics.median(total_times) <= 16.67
 
 
+def test_watch_background_is_calmer_than_splash_sky() -> None:
+    watch = art.build_sky(S.NEBULA_B, seed=48, watch=True)
+    splash = art.build_sky(S.NEBULA_A, seed=5)
+
+    def stats(surf):
+        lum = 0.0
+        bright = 0
+        chroma = 0.0
+        n = 0
+        for y in range(0, S.HEIGHT, 4):
+            for x in range(0, S.WIDTH, 4):
+                r, g, b, _ = surf.get_at((x, y))
+                lum += 0.2126 * r + 0.7152 * g + 0.0722 * b
+                bright += 1 if max(r, g, b) > 140 else 0
+                chroma += max(r, g, b) - min(r, g, b)
+                n += 1
+        return lum / n, bright / n, chroma / n
+
+    w_l, w_bright, w_chroma = stats(watch)
+    s_l, s_bright, s_chroma = stats(splash)
+    assert w_l < s_l * 0.82
+    assert w_bright < s_bright * 0.35
+    # Still colourful: the watch sky keeps teal/violet families, just calmer.
+    assert w_chroma > 14
+
+
+def test_play_scene_uses_clean_watch_backdrop(app) -> None:
+    scene = scenes.PlayScene(app, LEVEL_BY_INDEX[8])
+    assert scene.far_haze is None
+    assert scene.stars.comets == []
+    assert scene.sky.get_size() == (S.WIDTH, S.HEIGHT)
+
+
 def test_hero_ship_has_hd_pixel_size_and_engine_glow() -> None:
     ship = art.ship(0)
     assert 32 <= ship.get_width() <= 40

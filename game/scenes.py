@@ -863,11 +863,13 @@ class PlayScene(Scene):
     def __init__(self, app, level: LevelConfig):
         super().__init__(app)
         self.level = level
-        self.sky = art.build_sky(level.accent, seed=40 + level.index)
-        self.planet = art.planet_sprite(32)
+        # Night watches use a calm, dark backdrop so meteors, ships, bullets
+        # and pickups stay the brightest and most readable objects on screen.
+        self.sky = art.build_sky(level.accent, seed=40 + level.index, watch=True)
+        self.planet = art.dim_sprite(art.planet_sprite(32), 0.78)
         self.colony = art.build_colony()
         self.beam = art.build_beam()
-        self.relay = art.build_orbital_station(level.accent)
+        self.relay = art.dim_sprite(art.build_orbital_station(level.accent), 0.60)
         self.relay_y = int((60 + (level.index * 5) % 12) * S.WORLD_SCALE)
         twinkle_rng = random.Random(420 + level.index)
         self.colony_lights = [
@@ -879,15 +881,19 @@ class PlayScene(Scene):
         self.fg_dust = [
             [dust_rng.uniform(0, S.WIDTH), dust_rng.uniform(0, S.HEIGHT),
              dust_rng.uniform(12, 34) * S.WORLD_SCALE, dust_rng.uniform(0.3, 0.8)]
-            for _ in range(24)
+            for _ in range(10)
         ]
-        self.stars = Starfield(seed=60 + level.index, density=level.stars)
-        # Layer 1.5: soft, out-of-focus far nebula haze and volumetric shafts
-        self.far_haze = art.build_haze(seed=40 + level.index)
-        # Slight shadow crush separates deep space from the nebula; bloom is
-        # applied after it so highlights stay bright.
-        self.punch = 30 if level.index == 12 else 22
-        self.bloom = 64
+        self.stars = Starfield(seed=60 + level.index, density=level.stars * 0.72)
+        # Comets look like projectiles in the middle of a firefight; keep them
+        # for menus and cutscenes, not for active watches.
+        self.stars.comets = []
+        # No out-of-focus haze or fake foreground geometry in the playfield:
+        # both made moving objects harder to track in the night watches.
+        self.far_haze = None
+        # Gentle shadow crush: the watch sky is already calm, so a heavy
+        # punch would crush it to flat black and lose the colour families.
+        self.punch = 18 if level.index == 12 else 16
+        self.bloom = 62
         self.score_shown = 0.0
         self.fx = Fx()
         self.player = Player()
@@ -1525,7 +1531,7 @@ class PlayScene(Scene):
         relay_x = 350 + (self.level.index * 23) % 48 - parallax * 0.018 + math.sin(self.t * 0.23) * 4
         draw_background(
             world, self.sky, self.planet, self.colony, self.beam, self.t,
-            int(548 - parallax * 0.03), 70, 150,
+            int(548 - parallax * 0.03), 70, 112,
             relay=self.relay, relay_x=relay_x, relay_y=self.relay_y,
             relay_accent=self.level.accent,
         )
@@ -1533,12 +1539,8 @@ class PlayScene(Scene):
         for lx, ly, phase, col in self.colony_lights:
             if math.sin(self.t * 1.8 + phase) > 0.35:
                 world.fill(col, (int(lx), int(ly), 1, 1))
-        # Far out-of-focus haze (parallax layer 1.5), scrolling very slowly.
-        haze_off = int((self.t * 5.0 + parallax * 0.012) % S.WIDTH)
-        world.blit(self.far_haze, (-haze_off, 0), special_flags=pygame.BLEND_RGB_ADD)
-        # Soft light shafts from the upper right, breathing with the beacon.
-        art.draw_light_shafts(world, self.t, self.level.accent if self.level.index % 3 else S.AMBER,
-                              intensity=12 + int(4 * math.sin(self.t * 0.6)), origin=(486, -30))
+        # Free of background haze and shafts: the watch sky stays calm so
+        # gameplay objects read instantly.  Only the sparse starfield remains.
         self.stars.draw(world, self.t)
         # slow foreground dust drifting past the camera
         for d in self.fg_dust:
@@ -1564,8 +1566,9 @@ class PlayScene(Scene):
             b.draw(world)
         self.player.draw(world)
         self.fx.draw(world)
-        # Dark foreground silhouette layer with a tiny parallax sway.
-        art.draw_foreground(world, self.t, parallax=parallax, alpha_scale=0.92)
+        # No foreground silhouette during active play: it competed with
+        # meteors and enemies near the lower corners.  Menus and cutscenes
+        # still use it for framing.
         ox, oy = self.fx.shake.offset
         surf.fill(S.VOID)
         surf.blit(world, (ox, oy))

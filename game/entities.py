@@ -312,7 +312,11 @@ class Meteor:
             spr.fill((200, 200, 200, 90), special_flags=pygame.BLEND_RGBA_ADD)
         x = int(self.pos.x) - spr.get_width() // 2
         y = int(self.pos.y) - spr.get_height() // 2
-        art.blit_glow(surf, self.pos.x, self.pos.y, self.radius + 5, S.AMBER, 26)
+        cx, cy = int(self.pos.x), int(self.pos.y)
+        # Warm back-light plus a 1px ink backing ring: meteors pop cleanly off
+        # the calm watch sky, even the small ones.
+        art.blit_glow(surf, self.pos.x, self.pos.y, self.radius + 7, S.AMBER, 42)
+        pygame.draw.circle(surf, S.INK, (cx, cy), self.radius + 1)
         surf.blit(spr, (x, y))
         if self.size == "large":
             # burning core peeking through cracks
@@ -736,7 +740,8 @@ class Pickup:
         if self.kind == "shard":
             art.draw_shard(surf, x, y, self.t)
         else:
-            art.blit_glow(surf, x, y, 10, S.CYAN, 45)
+            pygame.draw.circle(surf, S.INK, (x, y), 9)
+            art.blit_glow(surf, x, y, 12, S.CYAN, 55)
             spr = art.pickup_sprite(self.kind)
             surf.blit(spr, (x - spr.get_width() // 2, y - spr.get_height() // 2))
 
