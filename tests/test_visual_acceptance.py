@@ -94,6 +94,43 @@ def test_watch_background_is_calmer_than_splash_sky() -> None:
     assert w_peak < s_peak * 0.7
 
 
+def test_title_beacon_draws_a_bright_volumetric_beam(app) -> None:
+    tower = art.build_beacon_tower()
+    assert tower.get_width() >= 70 and tower.get_height() >= 80
+    surf = pygame.Surface((S.WIDTH, S.HEIGHT))
+    surf.fill((0, 0, 0))
+    art.draw_beacon(surf, 1.0, S.WIDTH // 2, S.HEIGHT - 4, tower)
+
+    def lum(x, y):
+        r, g, b, _ = surf.get_at((x, y))
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+    # The shaft is clearly brighter than the empty sky beside it.
+    assert lum(S.WIDTH // 2, 120) > lum(S.WIDTH // 2 + 160, 120) + 30
+    # The lamp itself is the hottest point of the whole composition.
+    lamp_y = S.HEIGHT - 4 - tower.get_height() + 21
+    assert lum(S.WIDTH // 2, lamp_y) > 150
+    # And the tower body is actually drawn (not an empty sprite).
+    assert lum(S.WIDTH // 2, S.HEIGHT - 10) > 6
+
+
+def test_title_scene_uses_dark_beacon_backdrop(app) -> None:
+    scene = scenes.TitleScene(app)
+    assert scene.sky.get_size() == (S.WIDTH, S.HEIGHT)
+    assert scene.stars.comets == []
+    assert len(scene.meteors) == 3
+    assert scene.beacon.get_height() >= 80
+    # Pitch-dark mood: the base sky (before grade/bloom) stays dark.
+    total = 0.0
+    n = 0
+    for y in range(0, S.HEIGHT, 8):
+        for x in range(0, S.WIDTH, 8):
+            r, g, b, _ = scene.sky.get_at((x, y))
+            total += 0.2126 * r + 0.7152 * g + 0.0722 * b
+            n += 1
+    assert total / n < 32
+
+
 def test_play_scene_uses_clean_watch_backdrop(app) -> None:
     scene = scenes.PlayScene(app, LEVEL_BY_INDEX[8])
     assert scene.far_haze is None

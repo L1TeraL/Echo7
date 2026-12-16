@@ -1355,26 +1355,60 @@ def build_haze(seed: int = 1) -> pygame.Surface:
 def build_foreground() -> pygame.Surface:
     """Dark foreground silhouette framing the lower corners (depth layer 8).
 
-    Broken antenna gantry on the left and a torn hull spar with cable on the
-    right.  Near-black steel with a thin rim light, alpha-blended so it frames
-    the action without ever hiding it.  Determined purely by code.
+    A broken antenna gantry on the left and a torn hull spar on the right.
+    Near-black steel with cool structural rim plus a warm rim from the
+    beacon, so both pieces read as real hardware lit by the lighthouse.
+    Determined purely by code.
     """
     surf = _new(S.WIDTH, S.HEIGHT)
-    ink = (*P.VOID[0], 235)
-    deep = (*P.STEEL[0], 235)
+    ink = (*P.VOID[0], 240)
+    deep = (*P.STEEL[0], 240)
     mid = (*P.STEEL[1], 235)
-    rim = (*P.STEEL[2], 210)
+    rim = (*P.STEEL[2], 220)
+    dark = (*P.STEEL[0], 220)
+    warm = (*P.AMBER[2], 200)
+    warm_hi = (*P.AMBER[3], 235)
 
     # Left: broken antenna gantry rising from the bottom corner.
     left = [(0, 360), (0, 292), (14, 286), (20, 250), (26, 232), (28, 190), (31, 232), (36, 250), (48, 280),
             (62, 286), (78, 300), (96, 320), (118, 336), (146, 360)]
     pygame.draw.polygon(surf, ink, left)
     pygame.draw.polygon(surf, deep, [(0, 306), (30, 296), (60, 310), (98, 338), (140, 360), (0, 360)])
+    # mast shell, both struts and the lit inner edge
     pygame.draw.line(surf, mid, (20, 292), (28, 196), 2)
     pygame.draw.line(surf, rim, (28, 250), (28, 196), 1)
-    pygame.draw.line(surf, mid, (28, 236), (42, 262), 2)
+    pygame.draw.line(surf, dark, (36, 250), (28, 196), 1)
     pygame.draw.line(surf, mid, (14, 306), (40, 272), 2)
     pygame.draw.line(surf, mid, (40, 272), (62, 306), 2)
+    # scaffold truss between mast and base
+    for y0, y1 in ((268, 286), (252, 270), (236, 254)):
+        pygame.draw.line(surf, dark, (24, y0), (46, y1), 1)
+        pygame.draw.line(surf, dark, (46, y0), (24, y1), 1)
+    # ladder clamped to the mast
+    pygame.draw.line(surf, mid, (30, 210), (24, 290), 1)
+    pygame.draw.line(surf, dark, (34, 212), (28, 290), 1)
+    for y in range(218, 288, 5):
+        pygame.draw.line(surf, dark, (30 - (y - 210) // 18, y), (34 - (y - 212) // 18, y), 1)
+    # service platform and railing
+    pygame.draw.line(surf, mid, (10, 287), (70, 291), 1)
+    for px in (22, 42, 62):
+        pygame.draw.line(surf, dark, (px, 280), (px + 1, 288), 1)
+    pygame.draw.line(surf, dark, (18, 280), (63, 284), 1)
+    # guy cables with a slack sag
+    for pts in (((28, 202), (12, 250), (2, 292)), ((28, 202), (46, 244), (70, 296))):
+        pygame.draw.lines(surf, dark, False, pts, 1)
+    # hazard stripes on the base and rivets along the lit edge
+    for i, x in enumerate(range(0, 28, 6)):
+        surf.fill(warm if i % 2 == 0 else (*P.VOID[1], 235), (x, 332, 4, 6))
+    for y in range(206, 292, 7):
+        surf.set_at((28 + (y - 206) // 22, y), rim)
+    # a lit hatch deep in the gantry
+    surf.fill(warm_hi, (21, 300, 2, 3))
+    blit_glow(surf, 22, 301, 6, P.AMBER[4], 55)
+    # warm rim: the beacon light catches every edge facing centre
+    pygame.draw.lines(surf, warm, False, [(36, 250), (48, 280), (62, 286), (78, 300), (96, 320), (118, 336)], 1)
+    for px, py in ((78, 300), (96, 320), (118, 336)):
+        surf.set_at((px, py), warm_hi)
     # red beacon on the mast
     pygame.draw.circle(surf, (*S.RED, 230), (28, 192), 2)
     blit_glow(surf, 28, 192, 10, S.RED, 90)
@@ -1384,13 +1418,43 @@ def build_foreground() -> pygame.Surface:
              (536, 330), (506, 342), (480, 360)]
     pygame.draw.polygon(surf, ink, right)
     pygame.draw.polygon(surf, deep, [(640, 300), (606, 300), (574, 322), (540, 342), (510, 360), (640, 360)])
+    # hull shell and plate seams
     pygame.draw.line(surf, mid, (640, 296), (606, 304), 2)
     pygame.draw.line(surf, rim, (612, 292), (600, 292), 2)
+    pygame.draw.lines(surf, dark, False, [(640, 308), (604, 310), (578, 326), (546, 344)], 1)
+    pygame.draw.lines(surf, dark, False, [(640, 322), (600, 324), (572, 340), (540, 356)], 1)
+    pygame.draw.line(surf, dark, (626, 292), (622, 312), 1)
+    pygame.draw.line(surf, dark, (604, 302), (600, 320), 1)
+    # exposed truss bays under the torn lip
     for i, (cx, cy) in enumerate(((600, 292), (592, 304), (580, 314), (566, 322), (550, 332))):
         pygame.draw.rect(surf, mid, (cx - 1, cy - 1, 3, 3))
+        if i % 2 == 0:
+            pygame.draw.line(surf, dark, (cx - 2, cy + 3), (cx + 3, cy + 7), 1)
+    # torn cable with a frayed end
     pygame.draw.line(surf, mid, (604, 300), (574, 352), 1)
     pygame.draw.line(surf, mid, (574, 352), (566, 360), 1)
+    pygame.draw.line(surf, dark, (574, 352), (578, 360), 1)
+    # hazard chevrons on the hull plate
+    for i in range(3):
+        pygame.draw.line(surf, warm, (596 + i * 7, 336), (602 + i * 7, 342), 1)
+    # porthole with warm interior
     pygame.draw.rect(surf, rim, (584, 300, 3, 2))
+    surf.fill(warm_hi, (592, 328, 2, 2))
+    blit_glow(surf, 593, 329, 6, P.AMBER[4], 45)
+    # window strip and strobe on the upper hull plate
+    for i, wx in enumerate((612, 617, 622, 627)):
+        surf.fill(warm_hi if i % 2 == 0 else (*P.AMBER[1], 220), (wx, 306, 2, 1))
+    blit_glow(surf, 619, 306, 9, P.AMBER[4], 34)
+    surf.fill((*S.RED, 230), (610, 269, 1, 2))
+    blit_glow(surf, 610, 269, 5, S.RED, 70)
+    # warm rim along the edge facing the beacon
+    pygame.draw.lines(surf, warm, False, [(640, 300), (606, 300), (584, 300), (560, 316), (536, 330), (506, 342)], 1)
+    pygame.draw.line(surf, warm_hi, (606, 300), (584, 300), 1)
+    for px, py in ((606, 300), (584, 300), (560, 316), (536, 330), (506, 342)):
+        surf.set_at((px, py), warm_hi)
+    # rivets along the lit lip
+    for x, y in ((628, 288), (618, 289), (602, 294), (590, 302), (574, 310)):
+        surf.set_at((x, y), rim)
     pygame.draw.circle(surf, (*S.AMBER, 230), (612, 291), 2)
     blit_glow(surf, 612, 291, 9, S.AMBER, 70)
 
@@ -1471,6 +1535,262 @@ def build_beam() -> pygame.Surface:
         t = (y - h / 3) / (2 * h / 3)
         surf.set_at((w // 2, y), (255, 252, 240, int(60 + 150 * t)))
     return surf
+
+
+@lru_cache(maxsize=2)
+def build_beacon_tower() -> pygame.Surface:
+    """Hero lighthouse for the title screen: a lattice mast with a glass
+    lamp room, service gallery, dishes and warm rim light.
+
+    Drawn natively at 640x360 scale (78x88) so the silhouette reads as a real
+    piece of hardware instead of the old 8-px block.  The animated lens,
+    volumetric beam and light spill are added by :func:`draw_beacon`.
+    """
+    w, h = 78, 88
+    surf = _new(w, h)
+    cx = w // 2
+    ground = h - 1
+    ink = P.VOID[0]
+    deep = P.VOID[1]
+    dusk = P.VOID[2]
+    dark = P.STEEL[1]
+    mid = P.STEEL[3]
+    lite = P.STEEL[4]
+    warm = P.AMBER[3]
+    hot = P.AMBER[4]
+
+    # --- stepped foundation, hazard stripes, vents and bolts ---------------
+    pygame.draw.rect(surf, deep, (7, 75, w - 14, 13))
+    pygame.draw.rect(surf, dark, (7, 75, w - 14, 13), 1)
+    pygame.draw.rect(surf, dusk, (12, 71, w - 24, 5))
+    pygame.draw.rect(surf, dark, (12, 71, w - 24, 5), 1)
+    for i, x in enumerate(range(9, w - 12, 8)):
+        surf.fill(warm if i % 2 == 0 else P.STEEL[0], (x, 80, 4, 6))
+    for vx in (14, w - 22):
+        surf.fill(ink, (vx, 77, 8, 2))
+        pygame.draw.line(surf, mid, (vx, 77), (vx + 7, 77))
+        for by in range(82, 87, 2):
+            surf.set_at((vx + 1, by), P.STEEL[2])
+    pygame.draw.line(surf, ink, (4, ground), (w - 5, ground))
+
+    # --- four splayed legs with cross bracing ------------------------------
+    for x0, x1 in ((16, cx - 7), (26, cx - 4), (w - 17, cx + 6), (w - 27, cx + 3)):
+        pygame.draw.line(surf, dark, (x0, 78), (x1, 37), 3)
+        pygame.draw.line(surf, mid, (x0, 78), (x1, 37), 1)
+    for y0, y1 in ((63, 74), (51, 63), (39, 51)):
+        pygame.draw.line(surf, dark, (cx - 11, y0), (cx + 11, y1), 1)
+        pygame.draw.line(surf, dark, (cx + 11, y0), (cx - 11, y1), 1)
+    # warm rim on the inner faces, lit by the lamp above
+    pygame.draw.line(surf, P.AMBER[2], (cx - 6, 74), (cx - 6, 41), 1)
+    pygame.draw.line(surf, P.AMBER[1], (cx + 6, 74), (cx + 6, 41), 1)
+
+    # --- service column, panels, ladder, windows and pipes ----------------
+    column = [(cx - 5, 77), (cx - 5, 36), (cx - 3, 32), (cx + 3, 32), (cx + 5, 36), (cx + 5, 77)]
+    pygame.draw.polygon(surf, deep, column)
+    pygame.draw.lines(surf, dark, True, column, 1)
+    pygame.draw.line(surf, P.AMBER[2], (cx - 5, 75), (cx - 4, 34), 1)
+    pygame.draw.line(surf, lite, (cx + 4, 34), (cx + 4, 75), 1)
+    for y in range(40, 74, 7):
+        pygame.draw.line(surf, P.STEEL[0], (cx - 5, y), (cx + 5, y))
+        surf.set_at((cx - 5, y), mid)
+        surf.set_at((cx + 5, y), mid)
+    # ladder with rungs
+    pygame.draw.line(surf, mid, (cx - 2, 34), (cx - 2, 77))
+    pygame.draw.line(surf, dark, (cx + 2, 34), (cx + 2, 77))
+    for y in range(37, 77, 4):
+        surf.set_at((cx - 1, y), P.STEEL[3])
+        surf.set_at((cx, y), P.STEEL[2])
+    # lit windows
+    for wx, wy in ((cx - 4, 47), (cx + 1, 54), (cx - 4, 62), (cx + 1, 69)):
+        surf.fill(P.AMBER[2], (wx, wy, 2, 2))
+        surf.set_at((wx + 1, wy), hot)
+        surf.set_at((wx, wy + 1), P.AMBER[1])
+    # conduits hugging the column
+    pygame.draw.line(surf, dark, (cx - 7, 44), (cx - 7, 76))
+    pygame.draw.line(surf, dark, (cx + 7, 44), (cx + 7, 76))
+    for y in (48, 58, 68):
+        surf.set_at((cx - 7, y), mid)
+        surf.set_at((cx + 7, y), mid)
+
+    # --- gallery platform with railing and work lamps ---------------------
+    pygame.draw.rect(surf, deep, (cx - 20, 32, 40, 4))
+    pygame.draw.line(surf, mid, (cx - 20, 32), (cx + 19, 32))
+    pygame.draw.line(surf, dark, (cx - 20, 35), (cx + 19, 35))
+    for rx in (cx - 19, cx - 12, cx + 11, cx + 18):
+        pygame.draw.line(surf, dark, (rx, 25), (rx, 32))
+    pygame.draw.line(surf, mid, (cx - 20, 25), (cx + 19, 25))
+    for lx in (cx - 15, cx + 13):
+        surf.fill(hot, (lx, 34, 2, 1))
+        blit_glow(surf, lx + 1, 34, 5, hot, 46)
+    # warm ring where the lamp light washes the platform
+    pygame.draw.line(surf, P.AMBER[3], (cx - 19, 25), (cx - 12, 25))
+
+    # --- glass lamp room with mullions, reflector and lens ----------------
+    pygame.draw.rect(surf, deep, (cx - 11, 13, 22, 17))
+    # warm glass gradient, hottest through the middle where the lens sits
+    for gy in range(14, 30):
+        f = max(0.0, 1.0 - abs(gy - 21) / 8.0) ** 1.3
+        surf.fill(P.mix(P.AMBER[1], P.AMBER[4], f), (cx - 10, gy, 20, 1))
+    pygame.draw.rect(surf, dark, (cx - 11, 13, 22, 17), 1)
+    pygame.draw.line(surf, mid, (cx - 11, 14), (cx + 10, 14))
+    pygame.draw.line(surf, dark, (cx - 11, 28), (cx + 10, 28))
+    for gx in (cx - 11, cx - 5, cx + 5, cx + 10):
+        pygame.draw.line(surf, dark, (gx, 13), (gx, 30))
+    # parabolic reflector and the lens stack
+    pygame.draw.arc(surf, P.STEEL[4], (cx - 9, 14, 18, 14), 2.55, 6.25, 1)
+    pygame.draw.circle(surf, P.AMBER[4], (cx, 21), 5)
+    pygame.draw.circle(surf, P.AMBER[5], (cx, 21), 3)
+    pygame.draw.ellipse(surf, P.AMBER[6], (cx - 1, 18, 3, 7), 1)
+    surf.fill(P.AMBER[6], (cx - 1, 20, 2, 3))
+    pygame.draw.circle(surf, (255, 252, 236), (cx, 21), 1)
+    # glass specular highlights
+    surf.set_at((cx - 7, 17), P.AMBER[4])
+    surf.set_at((cx + 6, 19), P.AMBER[3])
+
+    # --- roof cap, vents, dishes, mast and aviation light -----------------
+    pygame.draw.rect(surf, deep, (cx - 15, 11, 30, 3))
+    pygame.draw.line(surf, mid, (cx - 15, 11), (cx + 14, 11))
+    pygame.draw.line(surf, dark, (cx - 15, 13), (cx + 14, 13))
+    pygame.draw.polygon(surf, deep, [(cx - 12, 11), (cx + 11, 11), (cx + 6, 5), (cx - 7, 5)])
+    pygame.draw.line(surf, mid, (cx - 7, 5), (cx + 6, 5))
+    pygame.draw.line(surf, dark, (cx - 12, 11), (cx - 7, 5))
+    pygame.draw.line(surf, dark, (cx + 11, 11), (cx + 6, 5))
+    for vx in (cx - 10, cx - 3, cx + 4):
+        surf.set_at((vx, 8), warm)
+    # side dishes on angled feeds
+    for dx, r in ((-10, 4), (8, 3)):
+        pygame.draw.ellipse(surf, dark, (cx + dx - r, 4, r * 2, 5), 1)
+        pygame.draw.line(surf, mid, (cx + dx, 5), (cx + dx, 10))
+        surf.set_at((cx + dx, 4), P.STEEL[4])
+    # mast, crossbar, aviation light
+    pygame.draw.line(surf, mid, (cx, 5), (cx, 1))
+    pygame.draw.line(surf, mid, (cx - 3, 3), (cx + 3, 3))
+    pygame.draw.circle(surf, P.RED[4], (cx, 1), 1)
+    blit_glow(surf, cx, 1, 6, P.RED[4], 80)
+    # sagging cables from the cap
+    pygame.draw.line(surf, P.STEEL[0], (cx - 15, 13), (cx - 20, 26))
+    pygame.draw.line(surf, P.STEEL[0], (cx + 14, 13), (cx + 19, 26))
+    pygame.draw.line(surf, P.STEEL[1], (cx - 20, 26), (cx - 19, 30))
+    pygame.draw.line(surf, P.STEEL[1], (cx + 19, 26), (cx + 18, 30))
+
+    # --- weathering: chipped paint and grime, never symmetric -------------
+    rng = random.Random(97)
+    for _ in range(90):
+        x = rng.randrange(cx - 9, cx + 10)
+        y = rng.randrange(34, 77)
+        surf.set_at((x, y), dark if rng.random() < 0.55 else P.STEEL[0])
+    for _ in range(26):
+        x = rng.randrange(8, w - 8)
+        y = rng.randrange(71, 80)
+        surf.set_at((x, y), P.STEEL[0])
+    return surf
+
+
+@lru_cache(maxsize=4)
+def _beacon_cone(height: int, half_top: int) -> pygame.Surface:
+    """Pre-multiplied additive cone: narrow at the lamp, widening upward."""
+    height = max(8, int(height))
+    half_top = max(8, int(half_top))
+    w = half_top * 2 + 1
+    surf = pygame.Surface((w, height))
+    surf.fill((0, 0, 0))
+    for y in range(height):
+        u = y / (height - 1)
+        half = max(2, int(half_top * (1.0 - u) ** 1.15))
+        vert = 0.12 + 0.88 * (u ** 2.0)
+        for dx in range(-half, half + 1):
+            d = abs(dx) / half
+            i = vert * math.exp(-3.1 * d * d)
+            if i < 0.008:
+                continue
+            core = max(0.0, 1.0 - d * 4.5)
+            r = min(255, int(255 * i + 255 * core * i * 0.55))
+            g = min(255, int(176 * i + 198 * core * i * 0.55))
+            b = min(255, int(96 * i + 168 * core * i * 0.55))
+            surf.set_at((half_top + dx, y), (r, g, b))
+    return surf
+
+
+@lru_cache(maxsize=1)
+def _flare_streak() -> pygame.Surface:
+    """Soft horizontal anamorphic streak around the beacon lamp."""
+    w, h = 190, 11
+    surf = pygame.Surface((w, h))
+    surf.fill((0, 0, 0))
+    for x in range(w):
+        d = abs(x - w / 2) / (w / 2)
+        fx = max(0.0, 1.0 - d) ** 3.4
+        if fx <= 0.004:
+            continue
+        for y in range(h):
+            vd = abs(y - h / 2) / (h / 2)
+            f = fx * max(0.0, 1.0 - vd) ** 1.8
+            if f > 0.004:
+                surf.set_at((x, y), (min(255, int(255 * f)),
+                                     min(255, int(178 * f)),
+                                     min(255, int(98 * f))))
+    return surf
+
+
+def draw_beacon(surf: pygame.Surface, t: float, cx: float, ground_y: float,
+                tower: pygame.Surface) -> None:
+    """Draw the hero beacon: volumetric cone, light spill, motes and lens."""
+    cx = int(cx)
+    ground_y = int(ground_y)
+    h = tower.get_height()
+    lamp_y = ground_y - h + 21
+    pulse = 0.80 + 0.20 * math.sin(t * 1.6)
+
+    # Light pooling on the colony roof and across the air around the lamp.
+    blit_glow(surf, cx, ground_y - 6, 150, P.AMBER[3], int(12 + 8 * pulse))
+    blit_glow(surf, cx, lamp_y, 108, P.AMBER[4], int(38 + 26 * pulse))
+    blit_glow(surf, cx, lamp_y, 42, P.AMBER[5], int(92 + 38 * pulse))
+    blit_glow(surf, cx, lamp_y, 14, P.AMBER[6], 190)
+
+    # Volumetric cone: breathing, with a barely perceptible sway.
+    length = max(8, lamp_y)
+    sway = int(round(math.sin(t * 0.45) * 3))
+    halo = _beacon_cone(length, 210)
+    hlayer = halo.copy()
+    hv = min(255, int(54 + 16 * pulse))
+    hlayer.fill((hv, hv, hv), special_flags=pygame.BLEND_RGB_MULT)
+    surf.blit(hlayer, (cx - halo.get_width() // 2 + sway, -10), special_flags=pygame.BLEND_RGB_ADD)
+    cone = _beacon_cone(length, 132)
+    layer = cone.copy()
+    v = min(255, int(235 + 20 * pulse))
+    layer.fill((v, v, v), special_flags=pygame.BLEND_RGB_MULT)
+    surf.blit(layer, (cx - cone.get_width() // 2 + sway, 0), special_flags=pygame.BLEND_RGB_ADD)
+
+    # Dust motes drifting up inside the beam.
+    for i in range(22):
+        ph = (t * 0.045 + i * 0.091) % 1.0
+        y = lamp_y - int(ph * (lamp_y - 12))
+        spread = 2 + ph * 54
+        x = cx + int(math.sin(i * 2.399 + t * 0.4) * spread)
+        b = 70 + int(70 * (0.5 + 0.5 * math.sin(i * 1.7 + t * 2.4)))
+        surf.fill((min(255, b + 60), b, int(b * 0.5)), (x, y, 1, 1),
+                  special_flags=pygame.BLEND_RGB_ADD)
+
+    # Soft pulses of light climbing the column.
+    for i in range(4):
+        ph = (t * 0.30 + i * 0.25) % 1.0
+        y = int(lamp_y - ph * (lamp_y - 22))
+        r = 5 + int(ph * 13)
+        a = int((1.0 - ph) * 54 * pulse)
+        blit_glow(surf, cx + int(math.sin(ph * 6 + i) * 4), y, r, P.AMBER[4], a)
+
+    # Tower body sits on top of the cone so its silhouette stays crisp.
+    surf.blit(tower, (cx - tower.get_width() // 2, ground_y - h))
+
+    # Rotating lens highlight and anamorphic streak.
+    lx = cx + int(math.sin(t * 0.9) * 4)
+    surf.fill((255, 255, 255), (lx, lamp_y - 1, 2, 3))
+    streak = _flare_streak()
+    st = streak.copy()
+    sv = min(255, int(150 + 70 * pulse))
+    st.fill((sv, sv, sv), special_flags=pygame.BLEND_RGB_MULT)
+    surf.blit(st, (cx - st.get_width() // 2, lamp_y - st.get_height() // 2),
+              special_flags=pygame.BLEND_RGB_ADD)
 
 
 @lru_cache(maxsize=4)

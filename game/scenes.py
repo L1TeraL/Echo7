@@ -240,16 +240,17 @@ class Scene:
 class TitleScene(Scene):
     def __init__(self, app):
         super().__init__(app)
-        self.sky = art.build_sky(S.NEBULA_A, seed=5, clear_center=True)
-        self.far_haze = art.build_haze(seed=5)
-        self.planet = art.planet_sprite(38)
+        self.sky = art.dim_sprite(art.build_sky(S.NEBULA_A, seed=5, watch=True), 0.92)
+        self.planet = art.dim_sprite(art.planet_sprite(38), 0.55)
         self.colony = art.build_colony()
-        self.beam = art.build_beam()
-        self.stars = Starfield(seed=7, density=1.25)
-        self.meteors = [self._new_meteor() for _ in range(5)]
+        self.beacon = art.build_beacon_tower()
+        self.stars = Starfield(seed=7, density=0.9)
+        # Title is a still night scene: no comets that could read as shots.
+        self.stars.comets = []
+        self.meteors = [self._new_meteor() for _ in range(3)]
         self.ship_x = -50.0
         self.ship_y = 160.0
-        self.punch = 15
+        self.punch = 12
         self.help_open = False
         self.settings_open = False
         self.settings_index = 0
@@ -290,7 +291,7 @@ class TitleScene(Scene):
         return {
             "x": random.uniform(0, S.WIDTH),
             "y": random.uniform(-S.HEIGHT, 0),
-            "speed": random.uniform(9, 20),
+            "speed": random.uniform(7, 14),
             "size": size,
             "variant": random.randrange(4),
             "spin": random.uniform(0, 16),
@@ -365,11 +366,14 @@ class TitleScene(Scene):
         self.blink = (self.blink + dt) % 1.0
 
     def draw(self, surf: pygame.Surface) -> None:
-        draw_background(surf, self.sky, self.planet, self.colony, self.beam, self.t, 480, 8, 100)
-        haze_off = int((self.t * 4.0) % S.WIDTH)
-        surf.blit(self.far_haze, (-haze_off, 0), special_flags=pygame.BLEND_RGB_ADD)
-        art.draw_light_shafts(surf, self.t, S.AMBER, intensity=11, origin=(470, -24))
+        # Pitch-dark beacon scene, cutscene style: the sky is almost black,
+        # the colony is a silhouette and the lighthouse is the only light.
+        surf.blit(self.sky, (0, 0))
+        art.blit_glow(surf, S.WIDTH / 2, S.HEIGHT - 34, 200, S.AMBER, 14)
         self.stars.draw(surf, self.t)
+        surf.blit(self.planet, (480, 8))
+        surf.blit(self.colony, (0, S.HEIGHT - self.colony.get_height()))
+        art.draw_beacon(surf, self.t, S.WIDTH / 2, S.HEIGHT - 4, self.beacon)
         for m in self.meteors:
             spr = art.meteor_sprite(m["size"], m["variant"], int(m["spin"]))
             surf.blit(spr, (int(m["x"]), int(m["y"])))
@@ -402,13 +406,15 @@ class TitleScene(Scene):
 
         unlocked = self.app.progress["unlocked"]
         endings = len(self.app.progress.get("endings", []))
-        band_h = 32
+        band_h = 46
         band = pygame.Surface((S.WIDTH, band_h), pygame.SRCALPHA)
-        band.fill((*S.VOID, 170))
+        for i in range(band_h):
+            a = int(22 + 178 * (i / (band_h - 1)) ** 1.7)
+            pygame.draw.line(band, (*S.VOID, a), (0, i), (S.WIDTH, i))
         surf.blit(band, (0, S.HEIGHT - band_h))
         font.draw(surf, f"СЧЁТ {self.app.progress['best_score']:06d}   ОСКОЛКИ {self.app.progress['best_shards']}   КОНЦОВКИ {endings}/3",
-                  10, S.HEIGHT - 23, S.STEEL)
-        font.draw(surf, f"ОТКРЫТО ВАХТ: {unlocked}/{S.WATCH_COUNT}", S.WIDTH - 10, S.HEIGHT - 23, S.STEEL, 1, "right")
+                  10, S.HEIGHT - 23, S.STEEL, shadow=S.INK)
+        font.draw(surf, f"ОТКРЫТО ВАХТ: {unlocked}/{S.WATCH_COUNT}", S.WIDTH - 10, S.HEIGHT - 23, S.STEEL, 1, "right", shadow=S.INK)
         if int(self.t * 2) % 2 == 0:
             font.draw(surf, "↑↓ ВЫБОР   ENTER ОК   H ПОМОЩЬ   M ЗВУК   F2 ТЕСТ", S.WIDTH / 2, S.HEIGHT - 12, S.CYAN_DIM, 1, "center")
 
