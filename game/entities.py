@@ -427,6 +427,15 @@ class Meteor:
 # Enemies
 # ---------------------------------------------------------------------------
 
+# Allowed elite modifiers per base enemy kind.  Uniform choice among the
+# listed modifiers is made by the spawn director.
+ELITE_MODIFIERS: dict[str, tuple[str, ...]] = {
+    "seeker": ("armored", "splitter"),
+    "herald": ("armored", "splitter", "burst"),
+    "ram": ("armored",),
+}
+
+
 class Enemy:
     kind = "enemy"
     contact_damage = 14
@@ -441,9 +450,14 @@ class Enemy:
         self.hp = 2
         self.max_hp = 2
         self.alive = True
+        self.elite: str | None = None
+        self._elite_score_applied = False
         self.t = random.uniform(0, 6)
         self.flash = 0.0
         self.age = 0.0
+
+    def apply_armored(self) -> None:
+        """Hook for base enemies whose movement speed must slow down."""
 
     def update(self, dt: float, ctx) -> None:
         raise NotImplementedError
@@ -488,6 +502,10 @@ class Seeker(Enemy):
         self.freq = random.uniform(1.4, 2.4)
         self.phase = random.uniform(0, math.tau)
 
+    def apply_armored(self) -> None:
+        # Armored elites move at 80% pace; attack cadence is unchanged.
+        self.speed *= 0.8
+
     def update(self, dt, ctx):
         self.t += dt
         self.age += dt
@@ -499,7 +517,7 @@ class Seeker(Enemy):
 
     def draw(self, surf):
         art.draw_seeker(surf, self.pos.x, self.pos.y, self.t, self.flash,
-                        warn=self.age < 0.35)
+                        warn=self.age < 0.35, elite=self.elite)
 
 
 class Herald(Enemy):
@@ -519,27 +537,82 @@ class Herald(Enemy):
         # impassable bullet wall when the player focuses on meteors and rams.
         self.life = 9.0
         self.leaving = False
+        # Movement speeds kept as attributes so the armored elite can slow
+        # all of them by 20% without touching its firing cooldown.
+        self.approach_rate = 1.8
+        self.sway_speed = 15.0
+        self.retreat_speed = 137.0
+        self.burst_left = 0
+        self.burst_t = 0.0
+        self.burst_flash = 0.0
+
+    def apply_armored(self) -> None:
+        self.approach_rate *= 0.8
+        self.sway_speed *= 0.8
+        self.retreat_speed *= 0.8
+
+    def _aimed_shot(self, ctx) -> bool:
+        target = ctx.player.pos
+        direction = target - self.pos
+        if direction.length_squared() == 0:
+            return False
+        direction = direction.normalize()
+        speed = 160 + 40 * ctx.difficulty
+        ctx.enemy_bullet(self.pos.x, self.pos.y + 10, direction.x * speed, direction.y * speed)
+        return True
+
+    def _burst_shot(self, ctx) -> None:
+        if self._aimed_shot(ctx):
+            self.burst_flash = 0.12
+            ctx.sfx("enemy_shoot")
 
     def update(self, dt, ctx):
         self.t += dt
         self.age += dt
         self.flash = max(0.0, self.flash - dt)
+        self.burst_flash = max(0.0, self.burst_flash - dt)
+        if not self.alive:
+            self.burst_left = 0
+            return
         if not self.leaving:
-            self.pos.y += (self.hover_y - self.pos.y) * min(1.0, dt * 1.8)
-            self.pos.x += math.sin(self.t * 1.1) * 15 * dt
+            self.pos.y += (self.hover_y - self.pos.y) * min(1.0, dt * self.approach_rate)
+            self.pos.x += math.sin(self.t * 1.1) * self.sway_speed * dt
             self.life -= dt
             self.fire_t -= dt
-            if self.fire_t <= 0:
-                self.fire_t = max(1.15, 1.9 - ctx.difficulty * 0.07)
-                self.shoot(ctx)
-            if self.life <= 0:
-                self.leaving = True
+            if self.elite == "burst":
+                if self.life <= 0:
+                    # Retreat cancels any queued burst shot before it fires.
+                    self.leaving = True
+                    self.burst_left = 0
+                else:
+                    if self.burst_left > 0:
+                        self.burst_t -= dt
+                        if self.burst_t <= 1e-9:
+                            self.burst_left -= 1
+                            self.burst_t = 0.14 if self.burst_left > 0 else 0.0
+                            self._burst_shot(ctx)
+                    if self.fire_t <= 0:
+                        base = max(1.15, 1.9 - ctx.difficulty * 0.07)
+                        self.fire_t = base * 1.35
+                        self.shoot(ctx)
+            else:
+                if self.fire_t <= 0:
+                    self.fire_t = max(1.15, 1.9 - ctx.difficulty * 0.07)
+                    self.shoot(ctx)
+                if self.life <= 0:
+                    self.leaving = True
         else:
-            self.pos.y -= 137 * dt
+            self.burst_left = 0
+            self.pos.y -= self.retreat_speed * dt
             if self.pos.y < -24:
                 self.alive = False
 
     def shoot(self, ctx):
+        if self.elite == "burst":
+            self._burst_shot(ctx)
+            self.burst_left = 1
+            self.burst_t = 0.14
+            return
         target = ctx.player.pos
         direction = (target - self.pos)
         if direction.length_squared() == 0:
@@ -551,9 +624,16 @@ class Herald(Enemy):
             ctx.enemy_bullet(self.pos.x, self.pos.y + 10, math.cos(a) * speed, math.sin(a) * speed)
         ctx.sfx("enemy_shoot")
 
+    def damage(self, amount: int, ctx) -> None:
+        super().damage(amount, ctx)
+        if not self.alive:
+            self.burst_left = 0
+
     def draw(self, surf):
         art.draw_herald(surf, self.pos.x, self.pos.y, self.t, self.flash,
-                        warn=self.fire_t < 0.34 and not self.leaving)
+                        warn=self.fire_t < 0.34 and not self.leaving,
+                        elite=self.elite, burst_pending=self.burst_left > 0,
+                        burst_flash=self.burst_flash)
 
 
 class Ram(Enemy):
@@ -569,7 +649,12 @@ class Ram(Enemy):
         self.timer = 0.0
         self.target = pygame.Vector2(x, 0)
         self.speed = 100.0
+        self.dive_speed_mult = 1.0
         self.windup = 0.0
+
+    def apply_armored(self) -> None:
+        self.speed *= 0.8
+        self.dive_speed_mult *= 0.8
 
     def update(self, dt, ctx):
         self.t += dt
@@ -592,7 +677,7 @@ class Ram(Enemy):
                 d = self.target - self.pos
                 if d.length_squared() == 0:
                     d = pygame.Vector2(0, 1)
-                self.vel = d.normalize() * (500 + 50 * ctx.difficulty)
+                self.vel = d.normalize() * (500 + 50 * ctx.difficulty) * self.dive_speed_mult
                 self.windup = 0.0
                 ctx.sfx("dash")
         else:
@@ -616,7 +701,37 @@ class Ram(Enemy):
             pygame.draw.circle(surf, S.RED, (int(tx), int(ty)), r, 1)
             pygame.draw.line(surf, S.AMBER_HOT, (int(tx) - 4, int(ty)), (int(tx) + 4, int(ty)), 1)
             pygame.draw.line(surf, S.AMBER_HOT, (int(tx), int(ty) - 4), (int(tx), int(ty) + 4), 1)
-        art.draw_ram(surf, self.pos.x, self.pos.y, self.t, self.windup)
+        art.draw_ram(surf, self.pos.x, self.pos.y, self.t, self.windup, elite=self.elite)
+
+
+class Fragment(Enemy):
+    """Tiny inherited shard left by a splitter; no shooting, drops or splits."""
+
+    kind = "fragment"
+    score = 10
+    radius = 5
+    contact_damage = 10
+    drop_table = ()
+    shard_chance = 0.0
+
+    def __init__(self, x, y=-30.0, drift=0.0):
+        super().__init__(x, y)
+        self.hp = self.max_hp = 1
+        self.vel = pygame.Vector2(drift, 180.0)
+
+    def update(self, dt, ctx):
+        self.t += dt
+        self.age += dt
+        self.flash = max(0.0, self.flash - dt)
+        self.pos += self.vel * dt
+        if self.pos.y > S.HEIGHT + 20:
+            self.alive = False
+
+    def drop(self, ctx) -> None:
+        return None
+
+    def draw(self, surf):
+        art.draw_fragment(surf, self.pos.x, self.pos.y, self.t, self.flash)
 
 
 # ---------------------------------------------------------------------------
@@ -902,16 +1017,36 @@ class BeamHazard:
         art.blit_glow(surf, x, S.GROUND_Y - 2, 20, S.MAGENTA, 80)
 
 
-def make_enemy(kind: str, x: float, difficulty: float = 1.0) -> Enemy:
+def _apply_elite(e: Enemy, elite: str | None) -> None:
+    """Apply an elite modifier once; invalid pairings leave the enemy normal."""
+    if not isinstance(elite, str):
+        return
+    if elite not in ELITE_MODIFIERS.get(e.kind, ()):
+        return
+    if e.elite is not None:
+        return
+    e.elite = elite
+    e.score = int(round(e.score * 1.5))
+    e._elite_score_applied = True
+    if elite == "armored":
+        e.max_hp += 2
+        e.hp = e.max_hp
+        e.apply_armored()
+
+
+def make_enemy(kind: str, x: float, difficulty: float = 1.0,
+               elite: str | None = None) -> Enemy:
     if kind == "herald":
         e = Herald(x)
         if difficulty >= 4:
             # Late heralds die in three hits instead of four: keeps the sky
             # clear when the player also has meteors and rams to handle.
             e.hp = e.max_hp = 3
-        return e
-    if kind == "ram":
-        return Ram(x)
-    e = Seeker(x)
-    e.speed = (60 + difficulty * 7) * S.WORLD_SCALE
+    elif kind == "ram":
+        e = Ram(x)
+    else:
+        e = Seeker(x)
+        e.speed = (60 + difficulty * 7) * S.WORLD_SCALE
+    if elite is not None:
+        _apply_elite(e, elite)
     return e

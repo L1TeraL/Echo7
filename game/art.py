@@ -642,7 +642,7 @@ def meteor_radius(size: str) -> int:
 # ---------------------------------------------------------------------------
 
 def draw_seeker(surf: pygame.Surface, x: float, y: float, t: float, flash: float = 0.0,
-                warn: bool = False) -> None:
+                warn: bool = False, elite: str | None = None) -> None:
     """Small magenta crab-drone with a bright eye and an emissive core."""
     x, y = int(x), int(y)
     pulse = 0.5 + 0.5 * math.sin(t * 9.0)
@@ -670,10 +670,13 @@ def draw_seeker(surf: pygame.Surface, x: float, y: float, t: float, flash: float
     if warn:
         r = 10 + int((t * 14) % 4)
         pygame.draw.circle(surf, S.RED, (x, y), r, 1)
+    if elite:
+        draw_elite_overlay(surf, x, y, t, elite)
 
 
 def draw_herald(surf: pygame.Surface, x: float, y: float, t: float, flash: float = 0.0,
-                warn: bool = False) -> None:
+                warn: bool = False, elite: str | None = None,
+                burst_pending: bool = False, burst_flash: float = 0.0) -> None:
     """Hovering eye that spits aimed bolts; glows and locks on before firing."""
     x, y = int(x), int(y)
     pulse = 0.5 + 0.5 * math.sin(t * (14.0 if warn else 4.0))
@@ -706,9 +709,13 @@ def draw_herald(surf: pygame.Surface, x: float, y: float, t: float, flash: float
         for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
             pygame.draw.line(surf, S.MAGENTA, (x + dx * (r - 2), y + dy * (r - 2)),
                              (x + dx * (r + 3), y + dy * (r + 3)), 1)
+    if elite:
+        draw_elite_overlay(surf, x, y, t, elite,
+                           pending=burst_pending, flash=burst_flash)
 
 
-def draw_ram(surf: pygame.Surface, x: float, y: float, t: float, windup: float = 0.0) -> None:
+def draw_ram(surf: pygame.Surface, x: float, y: float, t: float, windup: float = 0.0,
+             elite: str | None = None) -> None:
     """Arrowhead that telegraphs, then dives."""
     x, y = int(x), int(y)
     pulse = 0.5 + 0.5 * math.sin(t * 16.0)
@@ -727,6 +734,73 @@ def draw_ram(surf: pygame.Surface, x: float, y: float, t: float, windup: float =
     pygame.draw.line(surf, P.RED[5], (x + 2, y - 5), (x + 2, y + 3))
     blit_glow(surf, x, y + 1, 6, S.AMBER_HOT, 40 + int(30 * pulse))
     pygame.draw.circle(surf, S.AMBER_HOT, (x, y + 1), 2 if windup else 1)
+    if elite:
+        draw_elite_overlay(surf, x, y, t, elite)
+
+
+def draw_elite_overlay(surf: pygame.Surface, x: float, y: float, t: float,
+                       elite: str, pending: bool = False,
+                       flash: float = 0.0) -> None:
+    """Procedural modifier overlay drawn over a base enemy sprite."""
+    x, y = int(x), int(y)
+    if elite == "armored":
+        # Angular steel plates with blinking amber rivets: readable against
+        # the magenta, red and amber base sprites without a heavy outline.
+        plates = (
+            ((x - 9, y - 4), (x - 5, y - 8), (x - 3, y - 6), (x - 7, y - 3)),
+            ((x + 9, y - 4), (x + 5, y - 8), (x + 3, y - 6), (x + 7, y - 3)),
+            ((x - 9, y + 4), (x - 5, y + 8), (x - 3, y + 6), (x - 7, y + 3)),
+            ((x + 9, y + 4), (x + 5, y + 8), (x + 3, y + 6), (x + 7, y + 3)),
+        )
+        for pts in plates:
+            pygame.draw.polygon(surf, S.STEEL_DARK, pts)
+            pygame.draw.polygon(surf, S.STEEL, pts, 1)
+        rivet = S.AMBER if int(t * 7) % 2 == 0 else S.AMBER_DIM
+        for dx, dy in ((-8, -5), (8, -5), (-8, 5), (8, 5)):
+            surf.set_at((x + dx, y + dy), rivet)
+        surf.set_at((x, y - 9), S.STEEL)
+        surf.set_at((x, y + 9), S.STEEL)
+    elif elite == "splitter":
+        # A bright vertical seam and cyan/magenta fracture spikes signal
+        # that the target will break into fragments.
+        pulse = 0.5 + 0.5 * math.sin(t * 9.0)
+        seam = S.CYAN if pulse > 0.45 else S.WHITE
+        pygame.draw.line(surf, S.INK, (x, y - 9), (x, y + 9), 2)
+        pygame.draw.line(surf, seam, (x, y - 8), (x, y + 8), 1)
+        for side in (-1, 1):
+            pygame.draw.line(surf, S.MAGENTA_DIM, (x + side * 6, y - 5),
+                             (x + side * 9, y), 1)
+            pygame.draw.line(surf, S.MAGENTA_DIM, (x + side * 9, y),
+                             (x + side * 6, y + 5), 1)
+            surf.set_at((x + side * 7, y - 6), S.CYAN)
+            surf.set_at((x + side * 7, y + 6), S.MAGENTA)
+    elif elite == "burst":
+        # Two cyan/amber charges at the nose; both light up while the
+        # queued second bolt is pending.
+        hot = pending or flash > 0.0
+        for i, dx in enumerate((-3, 3)):
+            col = S.WHITE if flash > 0.0 else (
+                S.AMBER if hot or int(t * 10 + i) % 2 == 0 else S.CYAN_DIM
+            )
+            pygame.draw.line(surf, S.INK, (x + dx, y + 7), (x + dx, y + 11), 2)
+            pygame.draw.line(surf, col, (x + dx, y + 7), (x + dx, y + 11), 1)
+            surf.set_at((x + dx, y + 12), S.CYAN)
+
+
+def draw_fragment(surf: pygame.Surface, x: float, y: float, t: float,
+                  flash: float = 0.0) -> None:
+    """Small jagged splinter from a splitter elite."""
+    x, y = int(x), int(y)
+    pulse = 0.5 + 0.5 * math.sin(t * 18.0)
+    blit_glow(surf, x, y, 9, P.MAGENTA[3], 28 + int(pulse * 20))
+    pts = [(x - 1, y - 6), (x + 4, y - 2), (x + 1, y + 5), (x - 4, y + 2)]
+    pygame.draw.polygon(surf, S.WHITE if flash > 0 else S.MAGENTA, pts)
+    pygame.draw.polygon(surf, S.INK, pts, 1)
+    pygame.draw.line(surf, S.CYAN, (x - 3, y + 1), (x + 1, y - 4), 1)
+    surf.set_at((x + 1, y - 1), S.WHITE)
+    if int(t * 14) % 2 == 0:
+        surf.fill(S.CYAN_DIM, (x - 3, y - 8, 1, 1))
+        surf.fill(S.MAGENTA_DIM, (x + 3, y - 7, 1, 1))
 
 
 def draw_shard(surf: pygame.Surface, x: float, y: float, t: float) -> None:

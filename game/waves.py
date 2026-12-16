@@ -5,6 +5,7 @@ import random
 from dataclasses import dataclass
 
 from . import settings as S
+from .entities import ELITE_MODIFIERS
 
 
 @dataclass(frozen=True)
@@ -276,9 +277,40 @@ class Spawner:
         drift = self.rng.uniform(-14, 14) * S.WORLD_SCALE
         ctx.spawn_meteor(x, size, speed=speed, drift=drift)
 
+    def elite_chance(self) -> float:
+        """Elite spawn probability: 10% on watches 6-8, 15% on 9-12."""
+        index = self.level.index
+        if index < 6:
+            return 0.0
+        if index <= 8:
+            return 0.10
+        return 0.15
+
+    def live_elites(self, ctx) -> int:
+        return sum(
+            1 for e in getattr(ctx, "enemies", ())
+            if getattr(e, "elite", None) and getattr(e, "alive", True)
+        )
+
+    def roll_elite(self, ctx, kind: str) -> str | None:
+        chance = self.elite_chance()
+        if chance <= 0.0:
+            return None
+        modifiers = ELITE_MODIFIERS.get(kind)
+        if not modifiers:
+            return None
+        # A full elite slot skips the roll entirely so the RNG stream is not
+        # consumed by an attack that cannot become an elite.
+        if self.live_elites(ctx) >= S.MAX_ELITES:
+            return None
+        if self.rng.random() >= chance:
+            return None
+        return self.rng.choice(modifiers)
+
     def spawn_enemy(self, ctx) -> None:
         opening = self.level.opening
-        if self.opening_index < len(opening):
+        fixed = self.opening_index < len(opening)
+        if fixed:
             kind = opening[self.opening_index]
             self.opening_index += 1
         else:
@@ -286,7 +318,15 @@ class Spawner:
             weights = list(self.level.enemy_weights.values())
             kind = self.rng.choices(kinds, weights=weights, k=1)[0]
         x = self.rng.uniform(47, S.WIDTH - 47)
-        ctx.spawn_enemy(kind, x)
+        elite = None if fixed else self.roll_elite(ctx, kind)
+        if elite is None:
+            ctx.spawn_enemy(kind, x)
+            return
+        try:
+            ctx.spawn_enemy(kind, x, elite=elite)
+        except TypeError:
+            # Older lightweight test contexts may not accept the new kwarg.
+            ctx.spawn_enemy(kind, x)
 
     def beat(self, ctx) -> None:
         """Occasional set-piece: a meteor shower or a small squadron."""

@@ -14,6 +14,7 @@ from . import story
 from .entities import (
     BeamHazard,
     Bullet,
+    Fragment,
     Harvester,
     Meteor,
     Pickup,
@@ -1073,15 +1074,17 @@ class PlayScene(Scene):
             drift = random.uniform(-12, 12)
         self.meteors.append(Meteor(x, size, speed=speed, drift=drift))
 
-    def spawn_enemy(self, kind: str, x: float, y: float | None = None) -> None:
-        enemy = make_enemy(kind, x, self.level.tier)
+    def spawn_enemy(self, kind: str, x: float, y: float | None = None,
+                    elite: str | None = None) -> None:
+        enemy = make_enemy(kind, x, self.level.tier, elite=elite)
         if y is not None:
             enemy.pos.y = y
         self.enemies.append(enemy)
         # incoming-warp telegraph so spawns never feel like unfair pop-ins
         sy = y if y is not None else 8.0
-        self.fx.rings.append(Ring(x, sy, 16, 0.35, S.MAGENTA, 1))
-        self.fx.spark(x, sy, S.MAGENTA, 3, 34, 0.22, 1)
+        ring_color = S.AMBER if getattr(enemy, "elite", None) else S.MAGENTA
+        self.fx.rings.append(Ring(x, sy, 16, 0.35, ring_color, 1))
+        self.fx.spark(x, sy, ring_color, 3, 34, 0.22, 1)
 
     def spawn_boss(self, kind: str) -> None:
         self.boss = Harvester() if kind == "harvester" else Shepherd()
@@ -1224,7 +1227,27 @@ class PlayScene(Scene):
             child.pos.y = m.pos.y
             self.meteors.append(child)
 
+    def _spawn_split_fragments(self, e) -> None:
+        live = sum(
+            1 for other in self.enemies
+            if getattr(other, "kind", None) == "fragment"
+            and getattr(other, "alive", True)
+        )
+        slots = max(0, S.MAX_FRAGMENTS - live)
+        for dx, drift in ((-10.0, -45.0), (10.0, 45.0)):
+            if slots <= 0:
+                break
+            fragment = Fragment(e.pos.x + dx, e.pos.y, drift=drift)
+            self.enemies.append(fragment)
+            self.fx.spark(fragment.pos.x, fragment.pos.y, S.CYAN, 3, 60, 0.18, 1)
+            slots -= 1
+
     def kill_enemy(self, e) -> None:
+        if hasattr(e, "alive"):
+            e.alive = False
+        if getattr(e, "elite", None) and not getattr(e, "_elite_score_applied", False):
+            e.score = int(round(e.score * 1.5))
+            e._elite_score_applied = True
         self.fx.explosion(e.pos.x, e.pos.y, S.MAGENTA, 1.0, 0.32)
         self.fx.smoke(e.pos.x, e.pos.y, 3, S.STEEL_DARK, 16, 0.8)
         self.fx.debris(e.pos.x, e.pos.y, S.MAGENTA, 7, 95)
@@ -1240,9 +1263,15 @@ class PlayScene(Scene):
         if getattr(e, "elite", None):
             reward += 3
         self.add_sparks(reward)
+        if (
+            getattr(e, "elite", None) == "splitter"
+            and getattr(e, "kind", None) in ("seeker", "herald")
+        ):
+            self._spawn_split_fragments(e)
         e.drop(self)
         if (
-            self.level.index >= 10
+            getattr(e, "kind", None) != "fragment"
+            and self.level.index >= 10
             and not self.triple_obtained
             and self.kills >= S.TRIPLE_PITY_KILLS
             and not any(p.kind == "triple" for p in self.pickups)

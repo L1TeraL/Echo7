@@ -99,6 +99,9 @@ TRIPLE_PITY_KILLS = 6
 # Hard ceiling on hostile projectiles: even a crowded late watch must stay
 # readable and dodgeable instead of turning into a wall of magenta dots.
 MAX_ENEMY_BULLETS = 18
+# Live cap for splitter children and elite modifiers in the night watches.
+MAX_FRAGMENTS = 6
+MAX_ELITES = 2
 
 COMBO_WINDOW = 2.6            # seconds to keep the combo alive
 COMBO_STEP = 8                # kills per multiplier step
