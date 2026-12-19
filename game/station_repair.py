@@ -29,6 +29,7 @@ AREA = pygame.Rect(110, 38, 420, 190)
 WELD_SEGMENTS = 10
 CURSOR_SPEED = 173.0
 WELD_RATE = 1.35
+HEAT_CAPACITY = 70.0
 HEAT_RATE = 34.0
 COOL_RATE = 46.0
 OVERHEAT_COOL = 55.0
@@ -38,7 +39,7 @@ WIND_AMOUNT = 0.16
 START_GRACE = 0.28
 PRESSURE_UP = 44.0
 PRESSURE_DOWN = 30.0
-PRESSURE_BAND = (44.0, 78.0)
+PRESSURE_BAND = (52.5, 69.5)
 PRESSURE_RUPTURE = 94.0
 PRESSURE_LOW = 34.0
 LOCK_TIME = 1.15
@@ -249,11 +250,11 @@ class FocusRepair:
                     if random.random() < dt * 30:
                         self._spawn_sparks(px, py, 1, S.AMBER_HOT, 45.0)
             if self.welding:
-                self.heat = min(100.0, self.heat + HEAT_RATE * dt)
+                self.heat = min(HEAT_CAPACITY, self.heat + HEAT_RATE * dt)
                 if self.sfx_t <= 0:
                     self.scene.sfx("hit", 0.16)
                     self.sfx_t = random.uniform(0.12, 0.22)
-                if self.heat >= 100.0:
+                if self.heat >= HEAT_CAPACITY:
                     self._overheat()
         if not self.welding:
             self.heat = max(0.0, self.heat - COOL_RATE * dt)
@@ -421,10 +422,10 @@ class FocusRepair:
             label = "ЖАР"
             bar = pygame.Rect(area.x + 24, area.bottom + 5, 126, 4)
             pygame.draw.rect(surf, S.INK, bar)
-            heat_color = S.RED if self.heat > 72 else S.AMBER
+            heat_color = S.RED if self.heat > HEAT_CAPACITY * 0.72 else S.AMBER
             pygame.draw.rect(
                 surf, heat_color,
-                (bar.x, bar.y, int(bar.w * self.heat / 100.0), bar.h),
+                (bar.x, bar.y, int(bar.w * self.heat / HEAT_CAPACITY), bar.h),
             )
             pygame.draw.line(
                 surf, S.RED_DIM,
@@ -433,7 +434,7 @@ class FocusRepair:
                 1,
             )
             font.draw(surf, label, area.x, bar.y - 2, S.STEEL, 1)
-            font.draw(surf, f"{int(self.heat)}", bar.right + 4, bar.y - 2, heat_color, 1)
+            font.draw(surf, f"{int(round(self.heat / HEAT_CAPACITY * 100))}", bar.right + 4, bar.y - 2, heat_color, 1)
         elif self.mode == "valve":
             label = "ДАВЛ"
             bar = pygame.Rect(area.x + 30, area.bottom + 5, 116, 4)
@@ -595,7 +596,7 @@ class FocusRepair:
         # station, not a black void.  Lamp glow + heated plate texture give the
         # seam real contrast and saturation.
         surf.fill((54, 30, 12), area)
-        art.blit_glow(surf, area.centerx, area.centery, 210, S.AMBER, 48 + int(14 * self.heat / 100.0))
+        art.blit_glow(surf, area.centerx, area.centery, 210, S.AMBER, 48 + int(14 * self.heat / HEAT_CAPACITY))
         art.blit_glow(surf, area.centerx, area.centery - 8, 104, S.AMBER_HOT, 34)
         for gx in range(area.x, area.right, 28):
             pygame.draw.line(surf, (96, 52, 18), (gx, area.y), (gx, area.bottom), 1)

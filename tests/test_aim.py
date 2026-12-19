@@ -234,6 +234,7 @@ def test_play_scene_aim_uses_window_to_canvas_and_clamps(app, monkeypatch) -> No
         ("title", False),
         ("play", True),
         ("boss_intro", False),
+        ("arena_enter", False),
         ("boss_warning", False),
         ("dying", False),
         ("boss_dying", False),
@@ -271,7 +272,7 @@ def test_lmb_fires_only_in_active_play(app, monkeypatch) -> None:
     scene.paused = True
     assert scene.build_keys()["fire"] is False
     scene.paused = False
-    for state in ("title", "boss_intro", "boss_warning", "dying", "boss_dying", "cleared", "done"):
+    for state in ("title", "boss_intro", "arena_enter", "boss_warning", "dying", "boss_dying", "cleared", "done"):
         scene.state = state
         assert scene.build_keys()["fire"] is False, state
 
@@ -297,6 +298,7 @@ def test_lmb_fires_only_in_active_play(app, monkeypatch) -> None:
         ("play", True, False),
         ("title", False, False),
         ("boss_intro", False, False),
+        ("arena_enter", False, False),
         ("boss_warning", False, False),
         ("dying", False, False),
         ("boss_dying", False, False),
@@ -333,7 +335,7 @@ def test_cursor_visibility_follows_scene_state_and_exit(app, monkeypatch) -> Non
     scene = PlayScene(app, LEVEL_BY_INDEX[1])
     app.scene = scene
 
-    for state in ("title", "boss_intro", "boss_warning", "dying", "boss_dying", "cleared", "done"):
+    for state in ("title", "boss_intro", "arena_enter", "boss_warning", "dying", "boss_dying", "cleared", "done"):
         scene.state = state
         scene.paused = False
         assert scene.wants_cursor_hidden() is False

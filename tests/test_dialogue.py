@@ -16,7 +16,7 @@ HINT = "ПРОБЕЛ — ДАЛЬШЕ   ESC — ПРОПУСТИТЬ"
 # SHA-256 of the sorted unique (who, text, portrait, shot) tuples collected
 # from every public Line in story.py and station_story.py.  This guards the
 # original writing against accidental shortening while the display changes.
-STORY_TEXT_DIGEST = "6a1dd013fdff0c1624d6f63715d30296d82424655495742a1ce203b7424db679"
+STORY_TEXT_DIGEST = "9dbaaf28cbb13ac635fc54691e26cbe79288e1aa045d6f07498ba850bf13347b"
 
 
 def _collect_lines() -> list[story.Line]:
@@ -58,7 +58,7 @@ def test_dialogue_layout_constants_match_spec() -> None:
 
 def test_story_texts_are_intact() -> None:
     assert len(ALL_LINES) >= 210
-    assert len(UNIQUE_LINES) == 198
+    assert len(UNIQUE_LINES) == 203  # + herder intro/fallback lines
     blob = "\n".join(repr(item) for item in UNIQUE_LINES).encode()
     assert hashlib.sha256(blob).hexdigest() == STORY_TEXT_DIGEST
     # Every line has real content and uses only supported glyphs.

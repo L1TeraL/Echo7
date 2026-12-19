@@ -8,6 +8,7 @@ import random
 import pygame
 
 from . import art
+from . import cutscene_art
 from . import progression
 from . import save as save_mod
 from . import scenes
@@ -188,6 +189,8 @@ class App:
         self.save_path = save_path
         self.progress = save_mod.load(save_path)
         self.stats = RunStats()
+        # Runtime-only summary for the intermission screen; never serialized.
+        self.last_watch_summary: dict | None = None
         self.current_watch = 1
         self.test_run = False
         self.held: set[int] = set()
@@ -543,6 +546,7 @@ class App:
 
     def reset_run(self) -> None:
         self.stats = RunStats()
+        self.last_watch_summary = None
 
     def _bank_sparks(self, scene, amount) -> None:
         """Add a finished run's provisional sparks to the wallet exactly once."""
@@ -556,8 +560,18 @@ class App:
             self.progress["sparks"] = progression.sparks(self.progress) + amount
 
     # -- flow ----------------------------------------------------------
+    def _go_cutscene(self, key: str, lines, on_done, *, title: str = "",
+                     subtitle: str = "", music: str = "space", shot: str = "space") -> None:
+        """Start a staged cutscene with its FR-4 backdrop key and seed."""
+        family, seed = cutscene_art.scene_backdrop(key)
+        self.go(lambda: scenes.CutsceneScene(
+            self, lines, on_done, title=title, subtitle=subtitle,
+            music=music, shot=shot, backdrop=family, backdrop_seed=seed,
+        ))
+
     def new_game(self) -> None:
         self.reset_run()
+        self.last_watch_summary = None
         self.current_watch = 1
         self.test_run = False
         # A fresh campaign starts from the first watch again; otherwise the
@@ -569,11 +583,11 @@ class App:
         # Workshop progress belongs to the campaign being replaced.
         progression.reset_workshop(self.progress)
         self._save()
-        self.go(lambda: scenes.CutsceneScene(
-            self, story.PROLOGUE, lambda: self.start_watch(1),
+        self._go_cutscene(
+            "prologue", story.PROLOGUE, lambda: self.start_watch(1),
             title="ПРОЛОГ", subtitle="ЭХО-7", music="space",
             shot=story.INTRO_SHOTS.get(0, "launch"),
-        ))
+        )
 
     def continue_game(self) -> None:
         self.reset_run()
@@ -604,11 +618,11 @@ class App:
             if echo is not None:
                 lines.append(echo)
             title = f"ВАХТА {index} — {story.WATCH_NAMES.get(index, '')}"
-            self.go(lambda: scenes.CutsceneScene(
-                self, lines, lambda: self._enter_play(index),
+            self._go_cutscene(
+                f"intro:{index}", lines, lambda: self._enter_play(index),
                 title=title, subtitle=story.WATCH_TAGLINES.get(index, ""),
                 music="space", shot=story.INTRO_SHOTS.get(index, "space"),
-            ))
+            )
         else:
             self._enter_play(index)
 
@@ -618,6 +632,12 @@ class App:
     def finish_watch(self, scene: "scenes.PlayScene") -> None:
         result = scene.snapshot()
         watch = result["watch"]
+        self.last_watch_summary = {
+            "watch": watch,
+            "score": int(result.get("score", 0)),
+            "shards": int(result.get("shards", 0)),
+            "sparks": max(0, int(result.get("sparks", 0) or 0)),
+        }
         self.stats.score += result["score"]
         self.stats.shards += result["shards"]
         self.stats.kills += result["kills"]
@@ -637,11 +657,11 @@ class App:
             boss_outro = story.BOSS_OUTROS.get(boss_kind)
             if boss_outro:
                 title = f"ВАХТА {watch} — ПОСЛЕ БОЯ"
-                self.go(lambda: scenes.CutsceneScene(
-                    self, boss_outro, lambda: self._after_watch(watch),
+                self._go_cutscene(
+                    f"boss:{boss_kind}", boss_outro, lambda: self._after_watch(watch),
                     title=title, subtitle="ПАМЯТЬ ВОЗВРАЩАЕТСЯ",
                     music="space", shot="boss_defeat",
-                ))
+                )
                 return
         self._after_watch(watch)
 
@@ -653,15 +673,29 @@ class App:
         outro = story.OUTROS.get(watch)
         if outro:
             title = f"ВАХТА {watch} — ЗАВЕРШЕНА"
-            self.go(lambda: scenes.CutsceneScene(
-                self, outro, lambda: self._after_outro(watch),
+            self._go_cutscene(
+                f"outro:{watch}", outro, lambda: self._after_outro(watch),
                 title=title, subtitle="РАДИО ПОМНИТ",
                 music="space", shot=story.OUTRO_SHOTS.get(watch, "aftermath"),
-            ))
+            )
         else:
             self._after_outro(watch)
 
     def _after_outro(self, watch: int) -> None:
+        """After all cutscenes of a watch: intermission, day or next watch."""
+        if watch >= S.WATCH_COUNT:
+            self.show_ending()
+            return
+        if getattr(self, "test_run", False):
+            self._continue_between_watches(watch)
+            return
+        from . import intermission
+
+        self.go(lambda: intermission.IntermissionScene(
+            self, watch, on_continue=lambda: self._continue_between_watches(watch),
+        ))
+
+    def _continue_between_watches(self, watch: int) -> None:
         """Run the station day that follows a watch, or start the next one."""
         day = station_story.DAY_AFTER_WATCH.get(watch)
         done = set(self.progress.get("days_done", []))
@@ -706,11 +740,11 @@ class App:
             lines.append(extra)
         title = f"{station_story.DAY_TITLES[day]} — ЗАВЕРШЁН"
         shot = {1: "beacon", 2: "archive", 3: "debris"}.get(day, "aftermath")
-        self.go(lambda: scenes.CutsceneScene(
-            self, lines, lambda: self.start_watch(scene.next_watch),
+        self._go_cutscene(
+            f"day:{day}", lines, lambda: self.start_watch(scene.next_watch),
             title=title, subtitle="СВЕТ ВОЗВРАЩАЕТСЯ",
             music="space", shot=shot,
-        ))
+        )
 
     def _merge_snapshot(self, snapshot: dict) -> None:
         self.stats.score += snapshot.get("score", 0)
@@ -759,11 +793,11 @@ class App:
         self.progress["best_score"] = max(self.progress["best_score"], self.stats.score)
         self._save()
         title = f"КОНЦОВКА — {info['title']}"
-        self.go(lambda: scenes.CutsceneScene(
-            self, info["lines"], lambda: self._show_epilogue(kind),
+        self._go_cutscene(
+            f"ending:{kind}", info["lines"], lambda: self._show_epilogue(kind),
             title=title, subtitle=info["subtitle"], music="ending",
             shot=info.get("shot", "space"),
-        ))
+        )
 
     def _show_epilogue(self, kind: str) -> None:
         snapshot = self.stats.as_dict()
@@ -776,6 +810,7 @@ class App:
 
     def quit_to_menu(self) -> None:
         self.reset_run()
+        self.last_watch_summary = None
         self.test_run = False
         self.progress = save_mod.load(self.save_path)
         self.go(lambda: scenes.TitleScene(self), fade=False)

@@ -4,6 +4,7 @@ import pygame
 import pytest
 
 from conftest import advance
+from game import intermission
 from game import save as save_mod
 from game import scenes, settings as S, station, station_fx, station_repair, station_story, story
 from game.scenes import PlayScene
@@ -309,14 +310,22 @@ def test_clearing_watch_four_leads_to_day_one_then_watch_five(app) -> None:
     advance(app, 0.5)
     play = app.scene
     assert isinstance(play, PlayScene)
-    play.state = "play"
-    play.spawner.stopped = True
-    play.meteors.clear()
-    play.enemies.clear()
-    play.update(1 / 60)
-    advance(app, 2.4)
+    # Phase 2 of watch 4 is the orbital arena fight with the Herder.
+    play.debug_enter_arena("herder")
+    assert play.state == "play" and play.arena.active
+    boss = play.boss
+    assert boss is not None and boss.kind == "herder"
+    boss.damage(999, play)
+    assert play.boss_cleared and play.state == "boss_dying"
+    # boss_dying (1.9 s) -> cleared card (1.7 s) -> finish_watch -> OUTROS[4]
+    advance(app, 4.2)
     assert isinstance(app.scene, scenes.CutsceneScene)
     app.scene.finish()
+    advance(app, 0.5)
+    assert isinstance(app.scene, intermission.IntermissionScene)
+    assert app.scene.watch == 4
+    assert app.scene.next_step_text() == "ДАЛЬШЕ: СМЕНА НА СТАНЦИИ"
+    app.scene.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN))
     advance(app, 0.5)
     day = app.scene
     assert isinstance(day, station.DayShiftScene)
@@ -374,6 +383,9 @@ def test_later_watches_lead_into_their_days(app, watch, day, next_watch) -> None
     app.progress["days_done"] = []
     app._after_outro(watch)
     advance(app, 0.5)
+    assert isinstance(app.scene, intermission.IntermissionScene)
+    app.scene.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN))
+    advance(app, 0.5)
     scene = app.scene
     assert isinstance(scene, station.DayShiftScene)
     assert scene.day == day
@@ -383,6 +395,10 @@ def test_later_watches_lead_into_their_days(app, watch, day, next_watch) -> None
 def test_a_completed_day_is_skipped_on_a_later_pass(app) -> None:
     app.progress["days_done"] = [2]
     app._after_outro(8)
+    advance(app, 0.5)
+    assert isinstance(app.scene, intermission.IntermissionScene)
+    assert app.scene.next_step_text() == "ДАЛЬШЕ: ВАХТА 9"
+    app.scene.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN))
     advance(app, 0.5)
     assert isinstance(app.scene, scenes.CutsceneScene)
     assert app.scene.lines == story.INTROS[9]

@@ -79,7 +79,7 @@ PLAYER_DASH_TIME = 0.13
 PLAYER_DASH_COOLDOWN = 1.05
 PLAYER_INVULN_ON_HIT = 1.15
 PLAYER_INVULN_ON_DASH = 0.30
-PLAYER_HULL = 100
+PLAYER_HULL = 70
 PLAYER_MIN_Y = 187
 PLAYER_MAX_Y = 327
 PLAYER_MIN_X = 13
@@ -87,7 +87,7 @@ PLAYER_MAX_X = WIDTH - 13
 PLAYER_AIM_TILT_DEG = 22.0
 
 FIRE_COOLDOWN = 0.155
-FIRE_COOLDOWN_RAPID = 0.085
+FIRE_COOLDOWN_RAPID = 0.099
 BULLET_SPEED = 717.0
 BULLET_DAMAGE = 1
 
@@ -107,11 +107,49 @@ COMBO_WINDOW = 2.6            # seconds to keep the combo alive
 COMBO_STEP = 8                # kills per multiplier step
 COMBO_MAX = 8
 
-COLONY_HULL = 100
+COLONY_HULL = 80
 COLONY_DAMAGE_METEOR = 7
 COLONY_DAMAGE_ENEMY = 11
 
 GROUND_Y = 337
+
+# --- Orbital boss arena -----------------------------------------------------
+ARENA_W = 1280
+ARENA_H = 720
+ARENA_MARGIN = 24
+ARENA_ANCHOR = (640, 360)
+PLAYER_SPAWN = (640, 570)
+PLAYER_ARENA_MARGIN = 14
+ARENA_ZOOM_BASE = 0.80
+ARENA_ZOOM_MIN = 0.72
+ARENA_ZOOM_MAX = 0.86
+ARENA_ZOOM_TRANSITION = 1.0
+ARENA_CENTER_WEIGHT_BOSS = 0.55
+ARENA_CENTER_WEIGHT_PLAYER = 0.45
+ARENA_LEAD_FACTOR = 0.22
+ARENA_LEAD_MAX = 46.0
+ARENA_CENTER_K = 5.0
+ARENA_ZOOM_K = 2.8
+ARENA_ENTER_TIME = 2.2
+ARENA_ENTER_TIME_HERDER = 1.9
+ARENA_GRACE = 0.9
+MAX_ARENA_ENEMY_BULLETS = 36
+MAX_ARENA_ADDS = 8
+MAX_ARENA_ROCKS = 6
+MAX_ARENA_RAYS = 2
+ARENA_ROCK_DAMAGE = 12
+
+# Boss rewards are centralised so cutscenes, HUD and tests share one table.
+BOSS_REWARDS = {
+    "harvester": {"score": 1600, "sparks": 60, "shards": 3, "bonus": 300},
+    "shepherd": {"score": 5000, "sparks": 100, "shards": 3, "bonus": 300},
+    "herder": {"score": 900, "sparks": 40, "shards": 1, "bonus": 150},
+}
+BOSS_PHASE_DROPS = {
+    "harvester": {2: "repair"},
+    "shepherd": {2: "repair", 3: "triple"},
+    "herder": {2: "repair"},
+}
 
 # --- Misc ------------------------------------------------------------------
 WATCH_COUNT = 12

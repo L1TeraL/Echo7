@@ -184,15 +184,37 @@ def test_title_meteors_streak_diagonally_with_a_fading_trail(app) -> None:
 def test_title_logo_has_crisp_letters_and_a_shimmer_frame() -> None:
     letters = art._title_logo_letters()
     assert len(letters) == len("ЭХО-7")
+    # Horizontal scale grew ~17% while the glyph height is unchanged.
+    assert art._TITLE_SCALE_X == 7 and art._TITLE_SCALE_Y == 6
     for base, flash in letters:
         assert base.get_size() == flash.get_size()
-        assert base.get_width() > 30 and base.get_height() > 40
+        assert base.get_width() >= 42 and base.get_height() == 48
+        opaque = [
+            (x, y, tuple(base.get_at((x, y))), tuple(flash.get_at((x, y))))
+            for y in range(base.get_height())
+            for x in range(base.get_width())
+            if base.get_at((x, y)).a > 0
+        ]
+        # No ink/black outline around the glyph silhouette.
+        assert all(not (col[:3] == (10, 10, 16) or max(col[:3]) < 12) for _, _, col, _ in opaque)
+        assert all(not (fcol[:3] == (10, 10, 16) or max(fcol[:3]) < 12) for _, _, _, fcol in opaque)
+    face_w = (len(letters) - 1) * ((5 + 1) * 7) + 35
+    old_w = (len(letters) - 1) * ((5 + 1) * 6) + 30
+    assert face_w >= old_w * 1.12
     base, flash = letters[1]
-    lit_base = max(base.get_at((x, y))[1] for x in range(base.get_width()) for y in range(base.get_height()))
+    w, h = base.get_size()
+    opaque_base = [base.get_at((x, y)) for y in range(h) for x in range(w) if base.get_at((x, y)).a]
+    lit_base = max(c[1] for c in opaque_base)
     assert lit_base > 150
-    # The shimmer frame carries a much brighter contour than the base.
-    ring = [flash.get_at((x, y)) for x in range(flash.get_width()) for y in range(flash.get_height())]
-    assert max(c[0] for c in ring) >= 250 and max(c[2] for c in ring) >= 190
+    # Pseudo-volume: bright warm top/left bevel, dark amber extrusion and
+    # several ramp steps on the face (no flat fill).
+    assert max(c[0] for c in opaque_base) >= 245
+    assert any(c[0] > 150 and c[1] > 100 and c[2] < 100 for c in opaque_base)
+    assert any(c[0] < 110 and c[1] < 70 for c in opaque_base)
+    assert len({(c[0], c[1], c[2]) for c in opaque_base}) >= 10
+    # The shimmer frame carries bright highlights and stays free of ink.
+    opaque_flash = [flash.get_at((x, y)) for y in range(h) for x in range(w) if flash.get_at((x, y)).a]
+    assert max(c[0] for c in opaque_flash) >= 250 and max(c[2] for c in opaque_flash) >= 190
 
 
 def test_title_logo_shimmer_sweeps_then_rests() -> None:
@@ -208,6 +230,35 @@ def test_title_logo_shimmer_sweeps_then_rests() -> None:
     assert frame(art._TITLE_SWEEP + 0.2) == frame(art._TITLE_SWEEP + 2.0)
 
 
+
+def test_pickup_icons_have_transparent_backgrounds_and_no_ink_plate(app) -> None:
+    from game.entities import Pickup
+
+    for kind in ("repair", "rapid", "triple", "shield"):
+        spr = art.pickup_sprite(kind)
+        assert spr.get_width() <= 15 and spr.get_height() <= 15
+        w, h = spr.get_size()
+        # Corners and the outer plate area are fully transparent.
+        for cx, cy in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1), (1, 1), (w - 2, h - 2)):
+            assert spr.get_at((cx, cy)).a == 0, (kind, cx, cy)
+        opaque = [tuple(spr.get_at((x, y))) for y in range(h) for x in range(w)
+                  if spr.get_at((x, y)).a > 0]
+        assert opaque
+        assert len(opaque) < w * h * 0.8
+        assert all(c[:3] != S.INK and max(c[:3]) > 20 for c in opaque)
+        # Light enough pixels to read against dark sky and the planet.
+        assert max(max(c[:3]) for c in opaque) >= 180
+
+    # Pickup.draw no longer paints the old ink circle under the icon.
+    surf = pygame.Surface((40, 40))
+    surf.fill((255, 0, 255))
+    pickup = Pickup(20, 20, "repair")
+    pickup.vel.update(0, 0)
+    pickup.draw(surf)
+    for x, y in ((12, 20), (28, 20), (20, 12), (20, 28)):
+        r, g, b, _ = surf.get_at((x, y))
+        assert not (r < 30 and g < 30 and b < 60), (x, y, (r, g, b))
+
 def test_hero_planet_rings_clear_the_surface(app) -> None:
     radius = 58
     surf = art.build_hero_planet(radius)
@@ -215,13 +266,35 @@ def test_hero_planet_rings_clear_the_surface(app) -> None:
     cy = surf.get_height() // 2
     xs = [x for x in range(surf.get_width()) if surf.get_at((x, cy))[3] > 40]
     outer = (max(xs) - min(xs)) / 2
-    assert outer >= radius * 1.6
+    assert outer >= radius * 3.2
+    # First ring pixel on the centre row stays well clear of the planet limb.
+    ring_right = [x for x in range(cx + radius + 1, surf.get_width())
+                  if surf.get_at((x, cy))[3] > 40]
+    assert ring_right
+    assert min(ring_right) - (cx + radius + 1) >= radius * 0.9
+    # Ring bands never clip against the sprite boundary.
+    assert surf.get_width() == surf.get_height()
+    layout = art._planet_layout(radius)
+    assert surf.get_width() == layout["dim"]
+    assert layout["ring_in"] / radius == pytest.approx(2.3, abs=0.15)
+    assert layout["ring_out"] / radius == pytest.approx(3.5, abs=0.15)
+    assert 0.26 <= layout["squash"] <= 0.30
+    assert 400 <= surf.get_width() <= 440
+    # Both constructors share the same geometry.
+    for r, ctor in ((30, art.planet_sprite), (58, art.build_hero_planet)):
+        spr = ctor(r)
+        assert spr.get_size() == (art._planet_layout(r)["dim"],) * 2
+        lcx = spr.get_width() // 2
+        lcy = spr.get_height() // 2
+        row = [x for x in range(spr.get_width()) if spr.get_at((x, lcy))[3] > 40]
+        assert (max(row) - min(row)) / 2 >= r * 3.2
 
 
 def test_title_scene_has_hero_planet_and_docked_ship(app) -> None:
     scene = scenes.TitleScene(app)
-    # A large, detailed world, but one that leaves the frame breathing room.
-    assert 150 <= scene.planet.get_width() <= 260
+    # Large world with wide rings; the sprite itself is sized from R_out.
+    assert 400 <= scene.planet.get_width() <= 440
+    assert scene.planet.get_width() == scene.planet.get_height()
     # The passing ship is gone; the only ship is docked on the colony pad.
     assert not hasattr(scene, "ship_x")
     surf = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)

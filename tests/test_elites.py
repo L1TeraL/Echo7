@@ -167,21 +167,18 @@ def test_beat_spawns_are_never_elite_even_on_late_watches() -> None:
 
 
 def test_boss_summons_pass_no_elite(app) -> None:
-    from game.entities import Harvester
-
-    scene = _scene(app, 12)
-    calls: list[tuple[str, str | None]] = []
-
-    def fake_spawn(kind, x, y=None, elite=None):
-        calls.append((kind, elite))
-
-    scene.spawn_enemy = fake_spawn
-    boss = Harvester()
+    scene = _scene(app, 9)
+    scene.enemies.clear()
+    scene.debug_enter_arena("harvester")
+    scene.enemies.clear()
+    boss = scene.boss
     boss.phase = 2
-    boss.pattern = 2
-    boss.pos.update(S.WIDTH / 2, 100)
+    boss.pattern = 3  # summon in the phase-2 cycle
+    boss.pos.update(*__import__("game.arena", fromlist=["ARENA_ANCHOR"]).ARENA_ANCHOR)
     boss.attack(scene)
-    assert calls and all(elite is None for _kind, elite in calls)
+    assert scene.enemies
+    assert all(e.elite is None for e in scene.enemies)
+    assert {e.kind for e in scene.enemies} == {"seeker", "ram"}
 
 
 def test_live_elite_cap_two_skips_roll_until_a_slot_frees() -> None:

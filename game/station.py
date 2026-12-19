@@ -258,6 +258,44 @@ class DayPlan:
         return self.tasks[-1]
 
 
+def _enemy_squad(day: int, room: str, base: list[tuple[str, float, float]],
+                 count: int) -> list[tuple[str, float, float]]:
+    """Pad a room's enemy roster to ``count`` inside the room interior."""
+    items = list(base)
+    if len(items) >= count:
+        return items[:count]
+    bounds = _ROOM_DATA[day][room]
+    inset = WALL * 2 + 30
+    left = (bounds[0] + inset) / SCALE
+    right = (bounds[0] + bounds[2] - inset) / SCALE
+    top = (bounds[1] + inset) / SCALE
+    bottom = (bounds[1] + bounds[3] - inset) / SCALE
+    candidates: list[tuple[float, float]] = []
+    for row in range(3):
+        for col in range(3):
+            x = left + (right - left) * (col + 0.5) / 3.0
+            y = top + (bottom - top) * (row + 0.5) / 3.0
+            candidates.append((x, y))
+    kinds = [kind for kind, _x, _y in items]
+    for x, y in candidates:
+        if len(items) >= count:
+            break
+        if any(abs(x - ox) < 20.0 and abs(y - oy) < 20.0 for _k, ox, oy in items):
+            continue
+        if kinds:
+            kind = kinds[len(items) % len(kinds)]
+        else:
+            kind = "spark" if (len(items) + day) % 3 == 0 else "dust"
+        items.append((kind, x, y))
+    if len(items) < count:
+        # Defensive fallback: nudge extra spawns around the room centre.
+        cx, cy = (left + right) * 0.5, (top + bottom) * 0.5
+        while len(items) < count:
+            i = len(items)
+            items.append(("dust", cx + (i % 3 - 1) * 24.0, cy + (i // 3 - 1) * 24.0))
+    return items
+
+
 def build_plan(day: int) -> DayPlan:
     day = max(1, min(3, day))
     if day == 1:
@@ -316,6 +354,11 @@ def build_plan(day: int) -> DayPlan:
         }
         shards = [(590, 240)]
         o2 = 175.0
+    squad_size = day + 2  # dedicated shifts scale 3 / 4 / 5 enemies per room
+    enemies = {
+        room: _enemy_squad(day, room, enemies.get(room, []), squad_size)
+        for room in ("a", "b", "c", "d")
+    }
     logs = [
         LogPoint(
             day=day,
@@ -481,13 +524,14 @@ class StationBullet:
 
 
 class Bolt:
-    __slots__ = ("pos", "vel", "life", "alive")
+    __slots__ = ("pos", "vel", "life", "alive", "damage")
 
-    def __init__(self, x: float, y: float, vx: float, vy: float):
+    def __init__(self, x: float, y: float, vx: float, vy: float, damage: int = 12):
         self.pos = pygame.Vector2(x, y)
         self.vel = pygame.Vector2(vx, vy)
         self.life = 3.0
         self.alive = True
+        self.damage = damage
 
     def update(self, dt: float, scene: "DayShiftScene") -> None:
         self.pos += self.vel * dt
@@ -550,7 +594,7 @@ class StationEnemy:
                 scene.try_move(self, direction.x * self.speed * dt, direction.y * self.speed * dt)
             if dist < 15 * SCALE and self.melee_t <= 0:
                 self.melee_t = 1.1
-                player.hit(8, scene)
+                player.hit(16, scene)
                 scene.fx.spark(player.pos.x, player.pos.y - 10, S.RED, 5, 80, 0.3, 1)
         else:
             if dist < 230 * SCALE and dist > 1:
@@ -568,6 +612,7 @@ class StationEnemy:
                     scene.bolts.append(Bolt(
                         self.pos.x, self.pos.y,
                         direction.x * 92 * SCALE, direction.y * 92 * SCALE,
+                        damage=12,
                     ))
                     scene.sfx("enemy_shoot", 0.35)
 
@@ -809,6 +854,9 @@ class DayShiftScene(Scene):
     def enter_focus(self, task: Task) -> None:
         if self.focus is not None or self.state != "play":
             return
+        if self.room_has_live_enemies(task.room):
+            self.radio("СНАЧАЛА УНИЧТОЖЬ ВРАГОВ В ОТСЕКЕ.")
+            return
         self.focus = station_repair.FocusRepair(self, task)
         self.hold_task = None
         self.sfx("ui_big")
@@ -990,6 +1038,17 @@ class DayShiftScene(Scene):
             self.radio(station_story.SHEPHERD_TAUNTS[3].text, "shepherd", 3.2)
 
     # -- tasks ---------------------------------------------------------
+    def room_has_live_enemies(self, room: str | None = None) -> bool:
+        """True while the current/requested room still has living enemies."""
+        room = self.current_room if room is None else room
+        rect = self.inner.get(room)
+        if rect is None:
+            return False
+        return any(
+            not enemy.dead and rect.collidepoint(enemy.pos.x, enemy.pos.y)
+            for enemy in self.enemies
+        )
+
     def _nearest_task(self, kinds: tuple[str, ...], radius: float = 43.0) -> Task | None:
         best = None
         best_dist = radius
@@ -1039,6 +1098,9 @@ class DayShiftScene(Scene):
             self.read_log(log)
             return
         if task is None:
+            return
+        if self.room_has_live_enemies(task.room):
+            self.radio("СНАЧАЛА УНИЧТОЖЬ ВРАГОВ В ОТСЕКЕ.")
             return
         if task.kind == "kit":
             task.done = True
@@ -1097,7 +1159,7 @@ class DayShiftScene(Scene):
             self.hold_task = None
             return
         task = self._hold_target()
-        if task is None:
+        if task is None or self.room_has_live_enemies(task.room):
             self.hold_task = None
             return
         if task is not self.hold_task:
@@ -1277,7 +1339,7 @@ class DayShiftScene(Scene):
                 continue
             if (bolt.pos - self.player.pos).length() <= 12:
                 bolt.alive = False
-                self.player.hit(6, self)
+                self.player.hit(bolt.damage, self)
 
     def _cleanup(self) -> None:
         self.bullets = [b for b in self.bullets if b.alive]
@@ -1285,6 +1347,7 @@ class DayShiftScene(Scene):
         self.enemies = [e for e in self.enemies if not e.dead]
 
     def kill_enemy(self, enemy: StationEnemy) -> None:
+        enemy.dead = True
         self.kills += 1
         self.score += 50
         self.sfx("explode", 0.45)
@@ -1605,6 +1668,9 @@ class DayShiftScene(Scene):
             station_art.draw_prompt(surf, px, py, text, self.t)
             return
         if task is None:
+            return
+        if self.room_has_live_enemies(task.room):
+            self.radio("СНАЧАЛА УНИЧТОЖЬ ВРАГОВ В ОТСЕКЕ.")
             return
         if task.kind == "kit":
             text = "E — ВЗЯТЬ"

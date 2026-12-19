@@ -93,10 +93,13 @@ def test_tutorial_watches_introduce_their_enemy_scripts() -> None:
         assert kind in ctx.enemy_spawns
 
 
-def test_twelve_watches_and_two_bosses() -> None:
+def test_twelve_watches_and_three_bosses() -> None:
     assert sorted(LEVEL_BY_INDEX) == list(range(1, 13))
     bosses = {index: lv.boss for index, lv in LEVEL_BY_INDEX.items() if lv.boss}
-    assert bosses == {9: "harvester", 12: "shepherd"}
+    assert bosses == {4: "herder", 9: "harvester", 12: "shepherd"}
+    watch4 = LEVEL_BY_INDEX[4]
+    assert watch4.duration == 40.0
+    assert watch4.boss_at == 40.0
     # Tutorial watches are gentler than the arc that follows them.
     assert all(LEVEL_BY_INDEX[i].tier < LEVEL_BY_INDEX[7].tier for i in range(1, 7))
     assert [LEVEL_BY_INDEX[i].tier for i in range(7, 13)] == [1, 2, 3, 4, 5, 6]

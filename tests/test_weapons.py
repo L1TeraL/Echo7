@@ -278,23 +278,22 @@ def test_plasma_contact_explodes_without_direct_damage_or_friendly_fire(app) -> 
     assert any(r.r1 == 36 for r in scene.fx.rings)
 
 
-def test_plasma_expires_at_life_and_blast_spares_new_meteor_children(app) -> None:
+def test_plasma_expires_at_life_and_shatters_large_without_children(app) -> None:
     scene = _scene(app)
     scene.enemies = [DummyTarget(200, 220, hp=99), DummyTarget(200, 257, hp=99)]
     large = Meteor(200, "large")
     large.pos.update(200, 200)
-    large.hp = 1  # plasma kills and shatters it
+    large.hp = 1  # plasma shatters it regardless of remaining HP
     scene.meteors = [large]
     plasma = Bullet(200, 200, 0, 0, damage=2, kind="plasma", radius=5,
                     life=1.5, splash_radius=36)
     scene.bullets = [plasma]
     scene.update_bullets(1.5)
     assert not scene.bullets
-    # Large meteors release two medium children; the blast snapshot does not
-    # also damage those freshly spawned fragments.
-    children = [m for m in scene.meteors if m.size == "medium"]
-    assert len(children) == 2
-    assert all(m.hp == m.max_hp == 2 for m in children)
+    assert not large.alive
+    # A plasma shatter leaves only cosmetic rock chunks: no child meteors.
+    assert [m for m in scene.meteors if m.size in ("small", "medium")] == []
+    assert scene.fx.chunks
     assert scene.enemies[0].total_damage == 2
     assert scene.enemies[1].hits == 0
 
@@ -376,6 +375,125 @@ def test_lancet_and_plasma_bullets_draw_visually_distinct() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Plasma shatter against dividing meteors (FR-5)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("size,hp,chunks_lo,chunks_hi,score,sparks", [
+    ("medium", 2, 9, 11, 45, 2),
+    ("large", 3, 13, 16, 80, 4),
+])
+def test_plasma_shatters_dividing_meteors_for_full_reward(
+    app, size, hp, chunks_lo, chunks_hi, score, sparks,
+) -> None:
+    scene = _scene(app)
+    meteor = Meteor(200, size)
+    meteor.pos.update(200, 200)
+    assert meteor.hp == hp
+    scene.meteors = [meteor]
+    before_score, before_sparks, before_kills = scene.score, scene.sparks, scene.kills
+    scene._explode_plasma(200, 200, 36, 2)
+    assert not meteor.alive and meteor.hp == 0
+    assert scene.meteors == [meteor] or all(m is meteor for m in scene.meteors)
+    assert scene.score == before_score + score
+    assert scene.sparks == before_sparks + sparks
+    assert scene.kills == before_kills + 1
+    assert chunks_lo <= len(scene.fx.chunks) <= chunks_hi
+    # The original rock is gone at once; only cosmetic chunks remain.
+    scene.cleanup()
+    assert scene.meteors == []
+    # A second blast over the same spot cannot double-pay or re-kill it.
+    scene._explode_plasma(200, 200, 36, 2)
+    assert scene.score == before_score + score
+    assert scene.sparks == before_sparks + sparks
+    assert scene.kills == before_kills + 1
+    assert len(scene.fx.chunks) <= chunks_hi
+
+
+def test_plasma_leaves_small_rocks_to_the_ordinary_explosion(app) -> None:
+    scene = _scene(app)
+    small = Meteor(200, "small")
+    small.pos.update(200, 200)
+    scene.meteors = [small]
+    scene._explode_plasma(200, 200, 36, 2)
+    assert not small.alive
+    assert scene.score == 20 and scene.sparks == 1
+    assert scene.fx.chunks == []  # small uses explosion_burst, not shatter
+    assert any(r.r1 == 36 for r in scene.fx.rings)
+
+
+def test_plasma_blast_spares_out_of_range_meteors(app) -> None:
+    scene = _scene(app)
+    near = Meteor(200, "medium")
+    near.pos.update(200, 200)
+    far = Meteor(260, "large")
+    far.pos.update(260, 200)
+    scene.meteors = [near, far]
+    scene._explode_plasma(200, 200, 36, 2)
+    assert not near.alive
+    assert far.alive and far.hp == far.max_hp == 3
+    scene.cleanup()
+    assert scene.meteors == [far]
+
+
+def test_non_plasma_kills_still_split_like_before(app, monkeypatch) -> None:
+    scene = _scene(app)
+    # Large killed by an ordinary bullet spawns its two medium children.
+    large = Meteor(200, "large")
+    large.pos.update(200, 200)
+    scene.meteors = [large]
+    large.damage(3, scene)
+    assert not large.alive
+    children = [m for m in scene.meteors if m is not large and m.size == "medium"]
+    assert len(children) == 2
+    assert all(c.hp == c.max_hp == 2 for c in children)
+    assert scene.fx.chunks == []
+    # Medium split still honours the 35% roll, and only a non-shattered kill
+    # reaches the RNG roll at all.
+    medium = Meteor(120, "medium")
+    medium.pos.update(120, 120)
+    scene.meteors = [medium]
+    monkeypatch.setattr("game.scenes.random.random", lambda: 0.0)
+    medium.damage(2, scene)
+    assert not medium.alive
+    assert any(m is not medium and m.size == "small" for m in scene.meteors)
+    assert scene.fx.chunks == []
+
+
+def test_shatter_effect_chunks_expire_and_stay_within_pool(app) -> None:
+    from game.fx import Fx
+
+    fx = Fx()
+    fx.shatter_meteor(200, 120, 17, "large")
+    assert 13 <= len(fx.chunks) <= 16
+    assert 3 <= len(fx.cracks) <= 5
+    from game import palette as P
+    dust_count = sum(1 for p in fx.particles
+                     if p.color[:3] in (P.STEEL[3], P.AMBER[2]))
+    assert 5 <= dust_count <= 8
+    assert fx.rings and 0 < fx.flash <= 0.07
+    assert fx.shake.trauma <= 0.15
+    # Pool cap: repeated shatters never grow the list past ~120 chunks.
+    for _ in range(30):
+        fx.shatter_meteor(100, 80, 17, "large")
+    assert len(fx.chunks) <= 120
+    # Chunks are cosmetic: they update and expire on their timer.
+    for _ in range(240):
+        fx.update(1 / 60)
+    assert fx.chunks == []
+    assert fx.cracks == []
+
+
+def test_shatter_chunks_are_removed_below_the_screen(app) -> None:
+    from game.fx import Fx
+
+    fx = Fx()
+    fx.shatter_meteor(300, S.HEIGHT + 4, 10, "medium")
+    assert fx.chunks
+    fx.update(1 / 60)
+    assert all(c.y <= S.HEIGHT + 8 for c in fx.chunks)
+
+
+# ---------------------------------------------------------------------------
 # Scene wiring: start weapon, switching and HUD (FR-5.5, FR-5.6)
 # ---------------------------------------------------------------------------
 
@@ -432,6 +550,7 @@ def test_combat_weapon_switch_rules_timers_and_saved_choice(app) -> None:
     [
         ("title", False, True),
         ("boss_intro", False, True),
+        ("arena_enter", False, True),
         ("boss_warning", False, True),
         ("dying", False, True),
         ("boss_dying", False, True),

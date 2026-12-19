@@ -79,6 +79,7 @@ def glow(radius: int, color: tuple[int, int, int], strength: int = 120) -> pygam
 
 
 def blit_glow(target: pygame.Surface, x: float, y: float, radius: int, color, strength: int = 120) -> None:
+    radius = max(1, int(round(radius)))
     g = glow(radius, color, strength)
     target.blit(g, (int(x) - radius, int(y) - radius), special_flags=pygame.BLEND_ADD)
 
@@ -333,8 +334,8 @@ def ship(lean: int = 0, tilt_deg: float = 0.0) -> pygame.Surface:
 
 
 def draw_ship_hit(surf: pygame.Surface, pos, lean: int, flash: float,
-                  tilt_deg: float = 0.0) -> None:
-    base = ship(lean, tilt_deg)
+                  tilt_deg: float = 0.0, sprite: pygame.Surface | None = None) -> None:
+    base = sprite if sprite is not None else ship(lean, tilt_deg)
     x = int(round(pos[0])) - base.get_width() // 2
     y = int(round(pos[1])) - base.get_height() // 2
     if flash > 0:
@@ -344,6 +345,22 @@ def draw_ship_hit(surf: pygame.Surface, pos, lean: int, flash: float,
         surf.blit(hot, (x, y))
     else:
         surf.blit(base, (x, y))
+
+
+@lru_cache(maxsize=361)
+def ship_aimed(angle_deg: float) -> pygame.Surface:
+    """Nearest-neighbour rotated ship sprite for the 360-degree arena."""
+    base = _ship_base(0)
+    try:
+        deg = int(round(float(angle_deg))) % 360
+    except (TypeError, ValueError):
+        deg = 0
+    if deg == 0:
+        return base
+    # Positive clockwise aim angle from straight up; pygame.rotate uses
+    # counter-clockwise degrees, hence the minus sign.  rotate() is a
+    # nearest-neighbour transform (no smoothscale).
+    return pygame.transform.rotate(base, -deg)
 
 
 def draw_crosshair(surf: pygame.Surface, x: float, y: float, t: float,
@@ -568,15 +585,16 @@ def draw_shield(surf: pygame.Surface, pos, t: float, charges: int) -> None:
 # ---------------------------------------------------------------------------
 
 METEOR_SIZES = {"small": 6, "medium": 10, "large": 16}
+METEOR_SIZE_MULT = 1.4
 _METEOR_VARIANTS = 4
 _METEOR_ROT_CACHE: dict[tuple[int, int, int, int], pygame.Surface] = {}
 
 
 def _meteor_base(size: str, variant: int, seed_extra: int = 0) -> pygame.Surface:
-    radius = METEOR_SIZES[size]
+    radius = METEOR_SIZES[size] * METEOR_SIZE_MULT
     rng = random.Random(hash((size, variant, seed_extra)) & 0xFFFFFFFF)
-    pad = 3
-    dim = radius * 2 + pad * 2
+    pad = max(3, int(round(3 * METEOR_SIZE_MULT)))
+    dim = int(round(radius * 2 + pad * 2))
     surf = _new(dim, dim)
     cx = cy = dim / 2
     points = []
@@ -590,7 +608,7 @@ def _meteor_base(size: str, variant: int, seed_extra: int = 0) -> pygame.Surface
     pygame.draw.polygon(surf, S.STEEL_MID, inner)
     # craters
     craters = []
-    for _ in range(max(2, radius // 4)):
+    for _ in range(max(2, int(radius // 4))):
         a = rng.uniform(0, math.tau)
         d = rng.uniform(0, radius * 0.45)
         rr = max(1, int(radius * rng.uniform(0.14, 0.3)))
@@ -633,8 +651,8 @@ def meteor_sprite(size: str, variant: int, frame: int = 0) -> pygame.Surface:
     return cached
 
 
-def meteor_radius(size: str) -> int:
-    return METEOR_SIZES[size] + 1
+def meteor_radius(size: str) -> float:
+    return (METEOR_SIZES[size] + 1) * METEOR_SIZE_MULT
 
 
 # ---------------------------------------------------------------------------
@@ -816,30 +834,45 @@ def draw_shard(surf: pygame.Surface, x: float, y: float, t: float) -> None:
 
 @lru_cache(maxsize=8)
 def pickup_sprite(kind: str) -> pygame.Surface:
+    """Transparent-backed 13x13 power-up pictogram (no dark diamond plate)."""
     size = 13
     surf = _new(size, size)
-    surf.fill((0, 0, 0, 0))
     cx = cy = size // 2
-    diamond = [(cx, 0), (size - 1, cy), (cx, size - 1), (0, cy)]
-    pygame.draw.polygon(surf, S.INK, diamond)
-    pygame.draw.polygon(surf, S.DEEP, [(cx, 1), (size - 2, cy), (cx, size - 2), (1, cy)])
-    pygame.draw.polygon(surf, S.STEEL, diamond, 1)
     if kind == "repair":
-        pygame.draw.rect(surf, S.GREEN, (cx - 1, cy - 4, 3, 9))
-        pygame.draw.rect(surf, S.GREEN, (cx - 4, cy - 1, 9, 3))
-        pygame.draw.rect(surf, S.WHITE, (cx, cy - 2, 1, 5))
+        # Green cross with a dark-green ramp contour and white glint.
+        pygame.draw.rect(surf, P.GREEN[2], (cx - 2, cy - 5, 5, 11))
+        pygame.draw.rect(surf, P.GREEN[2], (cx - 5, cy - 2, 11, 5))
+        pygame.draw.rect(surf, P.GREEN[4], (cx - 1, cy - 4, 3, 9))
+        pygame.draw.rect(surf, P.GREEN[4], (cx - 4, cy - 1, 9, 3))
+        surf.fill(P.GREEN[6], (cx - 1, cy - 4, 1, 4))
+        surf.fill(P.GREEN[5], (cx - 2, cy - 2, 1, 3))
+        surf.fill(S.WHITE, (cx - 1, cy - 2, 1, 2))
     elif kind == "rapid":
-        pts = [(cx + 1, cy - 4), (cx - 2, cy + 1), (cx, cy + 1), (cx - 1, cy + 4), (cx + 3, cy - 1), (cx + 1, cy - 1)]
-        pygame.draw.polygon(surf, S.AMBER_HOT, pts)
-        pygame.draw.polygon(surf, S.INK, pts, 1)
+        # Amber lightning bolt with a warm dark-amber outline.
+        pts = [(cx + 2, cy - 5), (cx - 3, cy + 1), (cx, cy + 1),
+               (cx - 2, cy + 5), (cx + 3, cy - 1), (cx, cy - 1)]
+        pygame.draw.polygon(surf, P.AMBER[1], [(px + (1 if px >= cx else -1), py + (1 if py >= cy else -1)) for px, py in pts])
+        pygame.draw.polygon(surf, P.AMBER[4], pts)
+        pygame.draw.line(surf, P.AMBER[6], (cx + 1, cy - 4), (cx - 1, cy), 1)
+        surf.fill(P.AMBER[6], (cx - 5, cy - 3, 1, 1))
+        surf.fill(S.WHITE, (cx + 1, cy - 3, 1, 1))
     elif kind == "triple":
-        for dx in (-3, 0, 3):
-            pygame.draw.line(surf, S.CYAN, (cx + dx, cy + 3), (cx + dx, cy - 3), 1)
-            pygame.draw.line(surf, S.WHITE, (cx + dx, cy - 3), (cx + dx, cy - 1), 1)
+        # Three cyan volleys with white tips and dark-cyan separation.
+        for dx in (-4, 0, 4):
+            pygame.draw.line(surf, P.CYAN[1], (cx + dx, cy + 4), (cx + dx, cy - 3), 2)
+            pygame.draw.line(surf, P.CYAN[4], (cx + dx, cy + 3), (cx + dx, cy - 2), 1)
+            pygame.draw.line(surf, S.WHITE, (cx + dx, cy - 4), (cx + dx, cy - 2), 1)
+            surf.fill(P.CYAN[5], (cx + dx, cy + 3, 1, 1))
     elif kind == "shield":
-        pygame.draw.arc(surf, S.CYAN, (cx - 4, cy - 4, 8, 9), 0.3, math.pi - 0.3, 2)
-        pygame.draw.line(surf, S.CYAN, (cx - 4, cy), (cx, cy + 4), 1)
-        pygame.draw.line(surf, S.CYAN, (cx + 4, cy), (cx, cy + 4), 1)
+        # Cyan shield/arc with a dark-cyan rim and white inner glint.
+        pts = [(cx, cy - 5), (cx + 4, cy - 3), (cx + 4, cy + 1),
+               (cx, cy + 5), (cx - 4, cy + 1), (cx - 4, cy - 3)]
+        pygame.draw.polygon(surf, P.CYAN[1], pts)
+        inner = [(cx, cy - 3), (cx + 2, cy - 2), (cx + 2, cy), (cx, cy + 3),
+                 (cx - 2, cy), (cx - 2, cy - 2)]
+        pygame.draw.polygon(surf, P.CYAN[3], inner)
+        pygame.draw.line(surf, P.CYAN[5], (cx, cy - 3), (cx - 2, cy - 1), 1)
+        surf.fill(S.WHITE, (cx - 1, cy - 2, 1, 2))
     return surf
 
 
@@ -847,8 +880,8 @@ def pickup_sprite(kind: str) -> pygame.Surface:
 # Bosses
 # ---------------------------------------------------------------------------
 
-def draw_harvester(surf: pygame.Surface, x: float, y: float, t: float, hp_ratio: float, flash: float = 0.0) -> None:
-    """Watch-3 mini boss: a mechanical maw with claws and a glowing core."""
+def _draw_harvester_base(surf: pygame.Surface, x: float, y: float, t: float, hp_ratio: float, flash: float = 0.0, phase: int | None = None) -> None:
+    """Mechanical maw with claws and a glowing core (native scale)."""
     x, y = int(x), int(y)
     bob = math.sin(t * 1.2) * 3
     y = int(y + bob)
@@ -873,7 +906,8 @@ def draw_harvester(surf: pygame.Surface, x: float, y: float, t: float, hp_ratio:
     pygame.draw.ellipse(surf, S.INK, (x - 12, y - maw_h // 2, 24, maw_h))
     for i in range(-2, 3):
         pygame.draw.polygon(surf, S.STEEL, [(x + i * 4 - 1, y - maw_h // 2), (x + i * 4 + 1, y - maw_h // 2), (x + i * 4, y - maw_h // 2 + 3)])
-    core_col = S.MAGENTA if hp_ratio > 0.5 else S.RED
+    hot_phase = (phase == 2) if phase is not None else (hp_ratio <= 0.5)
+    core_col = S.RED if hot_phase else S.MAGENTA
     r = int(5 + 2 * math.sin(t * 5))
     blit_glow(surf, x, y, 18, core_col, 60)
     pygame.draw.circle(surf, S.INK, (x, y), r + 2)
@@ -885,15 +919,35 @@ def draw_harvester(surf: pygame.Surface, x: float, y: float, t: float, hp_ratio:
         pygame.draw.circle(surf, S.RED if int(t * 4) % 2 else S.RED_DIM, (x + side * 14, y - 22), 1)
 
 
-def draw_shepherd(surf: pygame.Surface, x: float, y: float, t: float, phase: int, flash: float = 0.0) -> None:
+def draw_harvester(surf: pygame.Surface, x: float, y: float, t: float,
+                   hp_ratio: float, flash: float = 0.0,
+                   scale: float = 1.0, phase: int | None = None) -> None:
+    """Boss maw; optional nearest-neighbour scale for the orbital arena."""
+    scale = max(0.25, float(scale))
+    if abs(scale - 1.0) < 1e-4:
+        _draw_harvester_base(surf, x, y, t, hp_ratio, flash, phase=phase)
+        return
+    # Render at native detail on a transparent pad, then enlarge with a crisp
+    # nearest-neighbour transform so the arena silhouette stays pixel-sharp.
+    pad_w, pad_h = 180, 120
+    layer = pygame.Surface((pad_w, pad_h), pygame.SRCALPHA)
+    _draw_harvester_base(layer, pad_w // 2, pad_h // 2, t, hp_ratio, flash, phase=phase)
+    out_w = max(1, int(round(pad_w * scale)))
+    out_h = max(1, int(round(pad_h * scale)))
+    scaled = pygame.transform.scale(layer, (out_w, out_h))
+    surf.blit(scaled, (int(round(x)) - out_w // 2, int(round(y)) - out_h // 2))
+
+
+def draw_shepherd(surf: pygame.Surface, x: float, y: float, t: float,
+                  phase: int, flash: float = 0.0,
+                  scale: float = 2.0 / 3.0) -> None:
     """Final boss: a vast eye wrapped in petals of dead light.
 
-    The eye used to fill the whole arena and hid every meteor behind its
-    petals.  It is drawn at two thirds of the old size, which keeps the
-    battle readable without making the Shepherd look harmless.
+    The default scale preserves the old 2/3 cutscene/screenshot silhouette;
+    the arena passes ``scale=0.82`` for a larger, readable boss.
     """
     x, y = int(x), int(y)
-    scale = 2.0 / 3.0
+    scale = max(0.25, float(scale))
     pulse = 1.0 + 0.04 * math.sin(t * 1.7)
     base_r = 46 * pulse * scale
     # outer aura
@@ -941,6 +995,103 @@ def draw_shepherd(surf: pygame.Surface, x: float, y: float, t: float, phase: int
         d = (58 + 6 * math.sin(t + i)) * scale
         px, py = x + math.cos(ang) * d, y + math.sin(ang) * d * 0.6
         pygame.draw.rect(surf, S.STEEL_DARK, (int(px), int(py), 2, 2))
+
+
+def draw_herder(surf: pygame.Surface, x: float, y: float, t: float,
+                hp_ratio: float = 1.0, flash: float = 0.0,
+                charge: float = 0.0, phase: int | None = None) -> None:
+    """Mini-boss of the orbital arena: an armoured herding drone (~72x58)."""
+    x, y = int(round(x)), int(round(y))
+    bob = math.sin(t * 1.6) * 2.0
+    cy = y + int(round(bob))
+    hot = (phase >= 2) if phase is not None else (hp_ratio <= 0.5)
+    pulse = 0.5 + 0.5 * math.sin(t * (7.0 if hot else 4.5))
+    body = _mix_hot(S.STEEL_DARK, P.STEEL[2], 0.30) if hot else S.STEEL_DARK
+    plate = _mix_hot(S.STEEL_MID, S.AMBER_DIM, 0.18 if not hot else 0.32)
+    edge = S.INK
+    # engine exhaust behind the chassis
+    for side in (-1, 1):
+        ex = x + side * 17
+        ey = cy + 22
+        fl = 7 + int(4 * pulse)
+        pygame.draw.polygon(surf, P.CYAN[2] if not hot else P.RED[2],
+                            [(ex - 4, ey), (ex + 4, ey), (ex, ey + fl)])
+        pygame.draw.polygon(surf, S.AMBER_DIM if not hot else S.RED,
+                            [(ex - 2, ey), (ex + 2, ey), (ex, ey + fl - 2)])
+    # side ram horns / emitters
+    horn_glow = S.AMBER if not hot else S.RED
+    for side in (-1, 1):
+        inner = x + side * 22
+        mid = x + side * 30
+        tip = x + side * 37
+        tip_y = cy - 8 - int(round(4 * pulse if hot else 2 * pulse))
+        pygame.draw.polygon(
+            surf, S.STEEL_MID if not hot else S.STEEL,
+            [(inner, cy - 12), (inner, cy + 9), (mid, cy + 4), (mid, cy - 16)],
+        )
+        pygame.draw.lines(
+            surf, horn_glow,
+            False,
+            [(inner, cy - 12), (mid, cy - 16), (tip, tip_y)],
+            3,
+        )
+        pygame.draw.lines(
+            surf, edge,
+            False,
+            [(inner, cy - 14), (mid - side * 2, cy - 20), (tip, tip_y - 3)],
+            1,
+        )
+        pygame.draw.circle(surf, S.WHITE if flash > 0 else horn_glow,
+                           (tip, tip_y), 2)
+        if charge > 0.0:
+            blit_glow(surf, tip, tip_y, 10, S.RED, int(70 + 60 * charge))
+    # central armoured chassis (hexagonal drone)
+    hull_pts = [
+        (x - 23, cy - 10), (x - 14, cy - 22), (x + 14, cy - 22),
+        (x + 23, cy - 10), (x + 20, cy + 16), (x + 9, cy + 24),
+        (x - 9, cy + 24), (x - 20, cy + 16),
+    ]
+    pygame.draw.polygon(surf, body, hull_pts)
+    inner_pts = [
+        (x - 17, cy - 8), (x - 10, cy - 17), (x + 10, cy - 17),
+        (x + 17, cy - 8), (x + 14, cy + 11), (x + 6, cy + 17),
+        (x - 6, cy + 17), (x - 14, cy + 11),
+    ]
+    pygame.draw.polygon(surf, plate, inner_pts)
+    pygame.draw.polygon(surf, edge, hull_pts, 1)
+    # amber/red warning chevrons on the flanks
+    stripe = S.AMBER if not hot else S.RED
+    for side in (-1, 1):
+        for i in range(2):
+            sx = x + side * (11 + i * 5)
+            pygame.draw.line(surf, stripe, (sx, cy - 12), (sx - side * 4, cy + 8), 2)
+    # armour seam / top vent
+    pygame.draw.line(surf, S.STEEL_DARK, (x - 12, cy - 15), (x + 12, cy - 15), 1)
+    pygame.draw.line(surf, S.STEEL, (x - 8, cy + 14), (x + 8, cy + 14), 1)
+    # central core eye
+    core_col = S.RED if hot else S.MAGENTA
+    core_hi = P.RED[5] if hot else S.AMBER_HOT
+    r = 8 + int(round(1.5 * pulse))
+    blit_glow(surf, x, cy - 2, 20, core_col, 70 if hot else 54)
+    pygame.draw.circle(surf, S.INK, (x, cy - 2), r + 2)
+    pygame.draw.circle(surf, core_col, (x, cy - 2), r)
+    pygame.draw.circle(surf, core_hi, (x, cy - 2), max(3, r - 3))
+    # slit iris
+    slit_h = 5 + int(round(2 * pulse))
+    pygame.draw.ellipse(surf, S.INK, (x - 2, cy - 2 - slit_h, 4, slit_h * 2))
+    pygame.draw.circle(surf, S.WHITE, (x - 2, cy - 4), 1)
+    # top sensor mast
+    pygame.draw.line(surf, S.STEEL_MID, (x, cy - 22), (x, cy - 28), 1)
+    pygame.draw.circle(surf, stripe if int(t * 5) % 2 else S.STEEL_DARK,
+                       (x, cy - 29), 2)
+    if flash > 0:
+        overlay = pygame.Surface((80, 66), pygame.SRCALPHA)
+        overlay.fill((220, 230, 255, int(min(120, 180 * flash))))
+        surf.blit(overlay, (x - 40, cy - 34), special_flags=pygame.BLEND_RGB_ADD)
+
+
+def _mix_hot(a, b, t: float):
+    return P.mix(a, b, max(0.0, min(1.0, t)))
 
 
 # ---------------------------------------------------------------------------
@@ -1306,28 +1457,161 @@ def build_sky(accent: tuple[int, int, int] = S.NEBULA_A, seed: int = 1,
     return sky
 
 
+# ---------------------------------------------------------------------------
+# Shared planet + ring geometry (FR-2)
+# ---------------------------------------------------------------------------
+
+PLANET_RING_IN = 2.3
+PLANET_RING_OUT = 3.5
+PLANET_RING_SQUASH = 0.28
+PLANET_RING_TILT_DEG = 5.0
+PLANET_RING_MARGIN = 4
+
+# Relative radial position in R units for the nested narrow ring bands.
+_PLANET_RING_BANDS = (
+    (0.06, 0.08, P.STEEL[3], 80),
+    (0.20, 0.10, P.STEEL[2], 110),
+    (0.35, 0.07, P.CYAN[2], 95),
+    (0.52, 0.13, P.STEEL[4], 150),
+    (0.67, 0.07, P.AMBER[2], 110),
+    (0.80, 0.10, P.STEEL[3], 135),
+    (0.93, 0.09, P.CYAN[3], 120),
+)
+
+
+def _planet_layout(radius: int) -> dict:
+    """Single source of truth for sprite size and ring proportions."""
+    radius = int(radius)
+    ring_in = radius * PLANET_RING_IN
+    ring_out = radius * PLANET_RING_OUT
+    half = math.ceil(ring_out) + PLANET_RING_MARGIN
+    tilt = math.radians(PLANET_RING_TILT_DEG)
+    return {
+        "radius": radius,
+        "dim": half * 2,
+        "cx": half,
+        "cy": half,
+        "ring_in": ring_in,
+        "ring_out": ring_out,
+        "squash": PLANET_RING_SQUASH,
+        "tilt": tilt,
+        "cos_t": math.cos(tilt),
+        "sin_t": math.sin(tilt),
+    }
+
+
+def blit_planet(surf: pygame.Surface, sprite: pygame.Surface, cx: float, cy: float) -> None:
+    """Blit a planet sprite so its centre of mass lands on ``(cx, cy)``."""
+    x = int(round(cx - sprite.get_width() / 2.0))
+    y = int(round(cy - sprite.get_height() / 2.0))
+    surf.blit(sprite, (x, y))
+
+
+def _ring_pixel(dx: float, dy: float, layout: dict):
+    """Return ``(color, alpha)`` for one ring pixel, or ``None``."""
+    ct, st = layout["cos_t"], layout["sin_t"]
+    squash = layout["squash"]
+    xr = dx * ct + dy * st
+    yr = -dx * st + dy * ct
+    ys = yr / squash
+    q = math.sqrt(xr * xr + ys * ys)
+    rin, rout = layout["ring_in"], layout["ring_out"]
+    if q < rin or q > rout:
+        return None
+    t = (q - rin) / (rout - rin)
+    edge = min(1.0, t / 0.045, (1.0 - t) / 0.045)
+    if edge <= 0.0:
+        return None
+    ang = math.atan2(ys, xr)
+    # Irregular dust lanes, kept away from the exact left/right extremes so
+    # the outer silhouette stays crisp and continuous.
+    gap = math.sin(ang * 4.0 + 0.9) * 0.5 + 0.5
+    if gap > 0.76 and abs(math.sin(ang)) > 0.32 and 0.16 < t < 0.84:
+        gap_mul = 0.18
+    else:
+        gap_mul = 1.0
+    best_w = 0.0
+    best = None
+    for center, width, color, alpha in _PLANET_RING_BANDS:
+        d = abs(t - center) / width
+        if d >= 1.0:
+            continue
+        w = (1.0 - d * d) * gap_mul
+        if w > best_w:
+            best_w = w
+            best = (color, alpha)
+    if best is None or best_w <= 0.03:
+        return None
+    color, alpha = best
+    # Far side slightly dimmer, near side catches a warm highlight.
+    light = 0.80 + 0.20 * (0.5 + 0.5 * math.sin(ang))
+    if yr > 0:
+        light = min(1.0, light + 0.10)
+    col = P.mix(P.STEEL[1], color, min(1.0, light + 0.10))
+    if t > 0.86:
+        col = P.mix(col, P.AMBER[5], 0.16)
+    a = int(max(0, min(255, alpha * best_w * edge)))
+    if a <= 0:
+        return None
+    return col, a
+
+
+def _draw_planet_rings(surf: pygame.Surface, layout: dict, front_over_body: bool = False) -> None:
+    cx, cy = layout["cx"], layout["cy"]
+    rout = layout["ring_out"]
+    ct, st = layout["cos_t"], layout["sin_t"]
+    squash = layout["squash"]
+    lim_x = int(math.ceil(rout)) + 2
+    lim_y = int(math.ceil(rout * (squash * abs(ct) + abs(st)))) + 2
+    for dy in range(-lim_y, lim_y + 1):
+        py = cy + dy
+        if py < 0 or py >= surf.get_height():
+            continue
+        for dx in range(-lim_x, lim_x + 1):
+            px = cx + dx
+            if px < 0 or px >= surf.get_width():
+                continue
+            if front_over_body:
+                # Only overlay the near half on top of the already drawn body.
+                yr = -dx * st + dy * ct
+                if yr <= 0:
+                    continue
+                dest = surf.get_at((px, py))
+                if dest.a < 250:
+                    continue
+                sample = _ring_pixel(dx, dy, layout)
+                if sample is None:
+                    continue
+                color, alpha = sample
+                blended = P.mix((dest.r, dest.g, dest.b), color, alpha / 255.0)
+                surf.set_at((px, py), (*blended, 255))
+            else:
+                sample = _ring_pixel(dx, dy, layout)
+                if sample is None:
+                    continue
+                color, alpha = sample
+                surf.set_at((px, py), (*color, alpha))
+
+
 @lru_cache(maxsize=8)
 def planet_sprite(radius: int = 34) -> pygame.Surface:
-    """A banded gas giant with atmosphere, ring shadow and night-side lights."""
-    pad = 22
-    dim = radius * 2 + pad * 2
+    """A banded gas giant with atmosphere, night lights and wide tilted rings."""
+    layout = _planet_layout(radius)
+    dim = layout["dim"]
+    cx = cy = layout["cx"]
     surf = _new(dim, dim)
-    cx = cy = dim // 2
-    light = (-0.55, -0.62, 0.56)  # upper-left key light
-    lx, ly, lz = light
+    lx, ly, lz = -0.55, -0.62, 0.56  # upper-left key light
 
     # Soft atmosphere halo behind the body.
     for step in range(7, 0, -1):
         alpha = 8 + (7 - step) * 5
         pygame.draw.circle(surf, (*P.CYAN[3], alpha), (cx, cy), radius + step)
     pygame.draw.circle(surf, (*P.CYAN[2], 26), (cx, cy), radius + 1)
-
-    # Ring (back half).
-    ring_rect = (pad - 12, cy - 15, radius * 2 + 24, 30)
-    pygame.draw.ellipse(surf, (*P.STEEL[3], 80), ring_rect, 2)
-    pygame.draw.ellipse(surf, (*P.CYAN[2], 54), (pad - 4, cy - 10, radius * 2 + 8, 20), 1)
+    _draw_planet_rings(surf, layout)
 
     # Body: latitude bands, terminator and a warm lit limb.
+    bx0 = cx - radius
+    by0 = cy - radius
     for y in range(radius * 2 + 1):
         for x in range(radius * 2 + 1):
             dx = (x - radius) / radius
@@ -1347,10 +1631,9 @@ def planet_sprite(radius: int = 34) -> pygame.Surface:
             )
             if lam > 0.52:
                 col = P.mix(col, (255, 238, 209), (lam - 0.52) * 1.08)
-            # Hot specular glint on the lit upper-left limb.
             if lam > 0.86:
                 col = P.mix(col, (255, 252, 240), (lam - 0.86) * 2.1)
-            surf.set_at((pad + x, pad + y), col)
+            surf.set_at((bx0 + x, by0 + y), col)
 
     # Storms and cloud belts.
     rng = random.Random(radius * 31 + 7)
@@ -1379,23 +1662,22 @@ def planet_sprite(radius: int = 34) -> pygame.Surface:
             continue
         surf.set_at((sx, sy), rng.choice((P.AMBER[4], P.AMBER[5], P.CYAN[3])))
 
-    # Ring shadow across the body.
-    pygame.draw.arc(surf, (*P.DUST, 90), ring_rect, math.pi * 1.02, math.tau * 0.98, 3)
+    # Near side of the ring crosses in front of the lower limb.
+    _draw_planet_rings(surf, layout, front_over_body=True)
 
     # Rim light on the lit limb.
-    pygame.draw.arc(surf, (*P.CYAN[4], 180), (pad, pad, radius * 2, radius * 2), 1.45, 3.55, 1)
-    pygame.draw.arc(surf, (*P.AMBER[5], 120), (pad, pad, radius * 2, radius * 2), 3.45, 4.15, 1)
+    body_rect = (bx0, by0, radius * 2, radius * 2)
+    pygame.draw.arc(surf, (*P.CYAN[4], 180), body_rect, 1.45, 3.55, 1)
+    pygame.draw.arc(surf, (*P.AMBER[5], 120), body_rect, 3.45, 4.15, 1)
 
-    # Ring (front half over the body).
-    pygame.draw.arc(surf, (*P.STEEL[5], 180), ring_rect, math.pi, math.tau, 2)
-    pygame.draw.arc(surf, (*P.CYAN[3], 130), (pad - 4, cy - 10, radius * 2 + 8, 20), math.pi, math.tau, 1)
-
-    # A small moon catches the same key light.
-    mx = pad + int(radius * 1.42)
-    my = pad + int(radius * 0.42)
-    pygame.draw.circle(surf, (*P.STEEL[2], 60), (mx, my), max(2, radius // 12) + 1)
-    pygame.draw.circle(surf, P.STEEL[4], (mx, my), max(2, radius // 12))
-    pygame.draw.circle(surf, P.STEEL[6], (mx - 1, my - 1), max(1, radius // 26))
+    # A small moon catches the same key light, clear of the ring plane.
+    mx = cx + int(radius * 2.05)
+    my = cy - int(radius * 2.05)
+    mr = max(2, radius // 12)
+    if 0 <= mx < dim and 0 <= my < dim:
+        pygame.draw.circle(surf, (*P.STEEL[2], 60), (mx, my), mr + 1)
+        pygame.draw.circle(surf, P.STEEL[4], (mx, my), mr)
+        pygame.draw.circle(surf, P.STEEL[6], (mx - 1, my - 1), max(1, radius // 26))
     return surf
 
 
@@ -1403,14 +1685,13 @@ def planet_sprite(radius: int = 34) -> pygame.Surface:
 def build_hero_planet(radius: int = 46) -> pygame.Surface:
     """Large, dramatic gas giant for the title screen.
 
-    Deep night side, soft atmosphere, swirling cloud decks, a wide tilted
-    ring system and a faint warm rim from the beacon below.  Big enough to
-    feel like a world, but contained so it never swallows the frame.
+    Deep night side, soft atmosphere, swirling cloud decks and a wide tilted
+    ring system that clears the surface with the shared ring geometry.
     """
-    pad = int(radius * 1.05)
-    dim = radius * 2 + pad * 2
+    layout = _planet_layout(radius)
+    dim = layout["dim"]
+    cx = cy = layout["cx"]
     surf = _new(dim, dim)
-    cx = cy = dim // 2
     lx, ly, lz = -0.52, -0.64, 0.57
     rng = random.Random(radius * 131 + 17)
 
@@ -1422,30 +1703,11 @@ def build_hero_planet(radius: int = 46) -> pygame.Surface:
             continue
         col = P.mix(P.CYAN[2], P.CYAN[3], f)
         pygame.draw.circle(surf, (*col, a), (cx, cy), radius + step)
-
-    ring_outer = int(radius * 1.78)
-    ring_w = ring_outer * 2
-    ring_rect = (cx - ring_outer, cy - int(ring_w * 0.16), ring_w, int(ring_w * 0.32))
-    ring_bands = ((0, 74), (2, 52), (4, 36), (6, 26),
-                  (14, 26), (16, 38), (18, 52), (21, 68))
-    # Back half of the ring, behind the body.  Drawn on its own layer and
-    # clipped so only the far side shows above the horizon.
-    back = _new(dim, dim)
-    for k in range(0, 8):
-        pygame.draw.ellipse(back, (*P.STEEL[3], 10),
-                            (ring_rect[0] + k, ring_rect[1] + k, ring_rect[2] - k * 2, ring_rect[3] - k * 2), 1)
-    for k in range(14, 22):
-        pygame.draw.ellipse(back, (*P.STEEL[3], 10),
-                            (ring_rect[0] + k, ring_rect[1] + k, ring_rect[2] - k * 2, ring_rect[3] - k * 2), 1)
-    for k, alpha in ring_bands:
-        pygame.draw.ellipse(back, (*P.STEEL[3], int(alpha * 0.65)),
-                            (ring_rect[0] + k, ring_rect[1] + k, ring_rect[2] - k * 2, ring_rect[3] - k * 2), 1)
-    pygame.draw.ellipse(back, (*P.CYAN[2], 26),
-                        (ring_rect[0] + 6, ring_rect[1] + 6, ring_rect[2] - 12, ring_rect[3] - 12), 1)
-    back.fill((0, 0, 0, 0), (0, cy, dim, dim - cy))
-    surf.blit(back, (0, 0))
+    _draw_planet_rings(surf, layout)
 
     # Body: latitude bands, swirls, terminator and a warm beacon-lit limb.
+    bx0 = cx - radius
+    by0 = cy - radius
     for y in range(radius * 2 + 1):
         for x in range(radius * 2 + 1):
             dx = (x - radius) / radius
@@ -1473,7 +1735,7 @@ def build_hero_planet(radius: int = 46) -> pygame.Surface:
                 col = P.mix(col, (255, 236, 205), (lam - 0.55) * 0.72)
             if lam > 0.88:
                 col = P.mix(col, (255, 252, 240), (lam - 0.88) * 1.6)
-            surf.set_at((pad + x, pad + y), col)
+            surf.set_at((bx0 + x, by0 + y), col)
 
     # Storm ovals in the cloud deck.
     for _ in range(9):
@@ -1501,29 +1763,16 @@ def build_hero_planet(radius: int = 46) -> pygame.Surface:
             continue
         surf.set_at((sx, sy), rng.choice((P.AMBER[4], P.AMBER[5], P.CYAN[3])))
 
-    # Front half of the ring, crossing the lower limb.
-    front = _new(dim, dim)
-    for k in range(0, 8):
-        pygame.draw.ellipse(front, (*P.STEEL[3], 14),
-                            (ring_rect[0] + k, ring_rect[1] + k, ring_rect[2] - k * 2, ring_rect[3] - k * 2), 1)
-    for k in range(14, 22):
-        pygame.draw.ellipse(front, (*P.STEEL[3], 14),
-                            (ring_rect[0] + k, ring_rect[1] + k, ring_rect[2] - k * 2, ring_rect[3] - k * 2), 1)
-    for k, alpha in ring_bands:
-        pygame.draw.ellipse(front, (*P.STEEL[4], alpha),
-                            (ring_rect[0] + k, ring_rect[1] + k, ring_rect[2] - k * 2, ring_rect[3] - k * 2), 1)
-    pygame.draw.ellipse(front, (*P.CYAN[3], 44),
-                        (ring_rect[0] + 6, ring_rect[1] + 6, ring_rect[2] - 12, ring_rect[3] - 12), 1)
-    front.fill((0, 0, 0, 0), (0, 0, dim, cy))
-    surf.blit(front, (0, 0))
+    # Near side of the wide ring crosses in front of the planet's lower limb.
+    _draw_planet_rings(surf, layout, front_over_body=True)
 
     # Lit limb and a thin warm beacon rim.
-    pygame.draw.arc(surf, (*P.CYAN[4], 130), (pad, pad, radius * 2, radius * 2), 1.42, 3.55, 2)
-    pygame.draw.arc(surf, (*P.CYAN[5], 60), (pad - 1, pad - 1, radius * 2 + 2, radius * 2 + 2), 1.5, 3.4, 1)
-    pygame.draw.arc(surf, (*P.AMBER[4], 90), (pad, pad, radius * 2, radius * 2), 3.15, 4.35, 1)
+    body_rect = (bx0, by0, radius * 2, radius * 2)
+    pygame.draw.arc(surf, (*P.CYAN[4], 130), body_rect, 1.42, 3.55, 2)
+    pygame.draw.arc(surf, (*P.CYAN[5], 60), (bx0 - 1, by0 - 1, radius * 2 + 2, radius * 2 + 2), 1.5, 3.4, 1)
+    pygame.draw.arc(surf, (*P.AMBER[4], 90), body_rect, 3.15, 4.35, 1)
 
     return surf
-
 
 def build_colony() -> pygame.Surface:
     """Silhouette of the colony at the bottom edge, with lights, domes and
@@ -2206,8 +2455,13 @@ def mission_badge(t: float, color=S.AMBER) -> pygame.Surface:
 # ---------------------------------------------------------------------------
 
 _TITLE_TEXT = "ЭХО-7"
-_TITLE_SCALE = 6
-_TITLE_MARGIN = 3
+_TITLE_SCALE = 6  # kept for backwards compatibility: vertical scale
+_TITLE_SCALE_X = 7
+_TITLE_SCALE_Y = 6
+_TITLE_DEPTH = 4
+_TITLE_MARGIN = 4
+_TITLE_MARGIN_TOP = 2
+_TITLE_MARGIN_BOTTOM = 4
 # One letter lights up per ~0.12 s; then the wordmark rests for close to
 # four seconds before the sweep starts again.
 _TITLE_SWEEP = 0.62
@@ -2218,19 +2472,36 @@ def _logo_ramp(gy: int, flash: bool) -> tuple[int, int, int]:
     """Vertical bevel for one glyph row: hot at the top, deep amber below."""
     u = gy / (font.GLYPH_H - 1)
     if flash:
-        top, mid, bot = (255, 246, 210), (255, 214, 140), (238, 162, 78)
+        top, mid, bot = (255, 252, 236), (255, 230, 168), (247, 190, 104)
     else:
         top, mid, bot = (255, 224, 142), (255, 176, 70), (224, 118, 36)
     return P.mix(top, mid, u / 0.5) if u < 0.5 else P.mix(mid, bot, (u - 0.5) / 0.5)
 
 
+def _logo_extrusion_color(depth: int) -> tuple[int, int, int]:
+    """Dark warm 2.5D side face: amber shadow shifting toward dark steel."""
+    if depth <= 1:
+        return P.AMBER[2]
+    if depth == 2:
+        return P.mix(P.AMBER[2], P.AMBER[1], 0.45)
+    if depth == 3:
+        return P.AMBER[1]
+    return P.mix(P.AMBER[1], P.STEEL[1], 0.55)
+
+
 @lru_cache(maxsize=1)
 def _title_logo_letters() -> tuple[tuple[pygame.Surface, pygame.Surface], ...]:
-    """Crisp per-letter wordmark: dark contour, bevelled fill, flash frame."""
-    scale = _TITLE_SCALE
-    margin = _TITLE_MARGIN
-    cell_w = font.GLYPH_W * scale
-    cell_h = font.GLYPH_H * scale
+    """Per-letter wordmark: wide bevelled face, warm 2.5D side, no ink ring."""
+    sx = _TITLE_SCALE_X
+    sy = _TITLE_SCALE_Y
+    depth = _TITLE_DEPTH
+    margin_x = _TITLE_MARGIN
+    margin_top = _TITLE_MARGIN_TOP
+    margin_bottom = _TITLE_MARGIN_BOTTOM
+    cell_w = font.GLYPH_W * sx
+    cell_h = font.GLYPH_H * sy
+    surf_w = cell_w + margin_x * 2
+    surf_h = cell_h + margin_top + margin_bottom
     letters: list[tuple[pygame.Surface, pygame.Surface]] = []
     for ch in _TITLE_TEXT:
         grid = font.GLYPHS.get(ch)
@@ -2241,46 +2512,57 @@ def _title_logo_letters() -> tuple[tuple[pygame.Surface, pygame.Surface], ...]:
             for gx, bit in enumerate(row):
                 if bit != "1":
                     continue
-                for yy in range(gy * scale, (gy + 1) * scale):
-                    for xx in range(gx * scale, (gx + 1) * scale):
+                for yy in range(gy * sy, (gy + 1) * sy):
+                    for xx in range(gx * sx, (gx + 1) * sx):
                         lit.add((xx, yy))
-        ring: set[tuple[int, int]] = set()
-        for xx, yy in lit:
-            for dy in range(-2, 3):
-                for dx in range(-2, 3):
-                    p = (xx + dx, yy + dy)
-                    if (dx or dy) and p not in lit:
-                        ring.add(p)
 
-        base = _new(cell_w + margin * 2, cell_h + margin * 2)
-        flash = _new(cell_w + margin * 2, cell_h + margin * 2)
-        for xx, yy in ring:
-            base.set_at((xx + margin, yy + margin), (10, 10, 16))
-            flash.set_at((xx + margin, yy + margin), (255, 238, 190))
-        for gy, row in enumerate(grid):
-            col_base = _logo_ramp(gy, False)
-            col_flash = _logo_ramp(gy, True)
-            for gx, bit in enumerate(row):
-                if bit != "1":
-                    continue
-                rect = (gx * scale + margin, gy * scale + margin, scale, scale)
-                base.fill(col_base, rect)
-                # The shimmer lives on the contour: the fill only warms up.
-                flash.fill((*col_flash, 72), rect)
+        base = _new(surf_w, surf_h)
+        flash = _new(surf_w, surf_h)
+        # 2.5D extrusion down-right first; the face overwrites any overlap.
+        for d in range(depth, 0, -1):
+            col = _logo_extrusion_color(d)
+            for xx, yy in lit:
+                ex = margin_x + xx + d
+                ey = margin_top + yy + d
+                if 0 <= ex < surf_w and 0 <= ey < surf_h:
+                    base.set_at((ex, ey), col)
+                    bright = P.mix(col, P.AMBER[4], 0.45 if d == 1 else 0.22)
+                    flash.set_at((ex, ey), bright)
+        # Face: vertical ramp plus lit top/left bevel and shaded lower/right.
+        for xx, yy in lit:
+            gy = yy // sy
+            col_b = _logo_ramp(gy, False)
+            col_f = _logo_ramp(gy, True)
+            top = ((xx, yy - 1) not in lit) or ((xx, yy - 2) not in lit)
+            left = ((xx - 1, yy) not in lit) or ((xx - 2, yy) not in lit)
+            bottom = ((xx, yy + 1) not in lit) or ((xx, yy + 2) not in lit)
+            right = ((xx + 1, yy) not in lit) or ((xx + 2, yy) not in lit)
+            if top or left:
+                col_b = P.mix(col_b, P.AMBER[6], 0.72 if top else 0.58)
+                col_f = P.mix(col_f, (255, 255, 242), 0.80)
+            elif bottom or right:
+                col_b = P.mix(col_b, P.AMBER[2], 0.64)
+                col_f = P.mix(col_f, P.AMBER[3], 0.52)
+            px = margin_x + xx
+            py = margin_top + yy
+            base.set_at((px, py), col_b)
+            flash.set_at((px, py), col_f)
         letters.append((base, flash))
     return tuple(letters)
 
 
 def draw_title_logo(surf: pygame.Surface, t: float, cx: float, y: int = 48) -> None:
-    """Draw the wordmark with a quick left-to-right contour shimmer.
+    """Draw the wordmark with a quick left-to-right bevel shimmer.
 
     One letter flashes per ~0.12 s, then the logo rests for ~4 s before the
     sweep repeats.
     """
     letters = _title_logo_letters()
-    advance = (font.GLYPH_W + font.SPACING) * _TITLE_SCALE
-    x0 = int(round(cx)) - font.text_width(_TITLE_TEXT, _TITLE_SCALE) // 2
-    blit_glow(surf, cx, y + 28, 128, P.AMBER[3], 22)
+    advance = (font.GLYPH_W + font.SPACING) * _TITLE_SCALE_X
+    cell_w = font.GLYPH_W * _TITLE_SCALE_X
+    total_w = (len(letters) - 1) * advance + cell_w
+    x0 = int(round(cx)) - total_w // 2
+    blit_glow(surf, cx, y + 28, 140, P.AMBER[3], 24)
     sweep, pause = _TITLE_SWEEP, _TITLE_PAUSE
     ph = t % (sweep + pause)
     for i, (base, flash) in enumerate(letters):
@@ -2293,4 +2575,4 @@ def draw_title_logo(surf: pygame.Surface, t: float, cx: float, y: int = 48) -> N
                 flash.set_alpha(int(255 * k))
                 surf.blit(flash, (lx, y))
                 blit_glow(surf, lx + base.get_width() // 2, y + base.get_height() // 2,
-                          26, P.AMBER[4], int(80 * k))
+                          30, P.AMBER[4], int(85 * k))

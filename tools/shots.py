@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import math
 import os
+import random
 import sys
 import tempfile
 
@@ -20,9 +21,10 @@ sys.path.insert(0, ROOT)
 import pygame  # noqa: E402
 
 from game import app as app_mod  # noqa: E402
-from game import art, scenes, settings as S, story  # noqa: E402
-from game import font, level_select, station, workshop  # noqa: E402
+from game import arena as A, art, cutscene_art, scenes, settings as S, story  # noqa: E402
+from game import font, intermission, level_select, station, workshop  # noqa: E402
 from game.entities import Bullet, Harvester, Herald, Meteor, Pickup, Ram, Seeker, Shepherd  # noqa: E402
+from game.fx import Fx  # noqa: E402
 from game.waves import LEVEL_BY_INDEX  # noqa: E402
 
 
@@ -84,9 +86,11 @@ def shot_dialogue(app, out):
 
 
 def shot_cutscene(app, out):
+    family, seed = cutscene_art.scene_backdrop("prologue")
     scene = scenes.CutsceneScene(
         app, story.PROLOGUE, lambda: None,
         title="ПРОЛОГ", subtitle="ЭХО-7", shot="launch",
+        backdrop=family, backdrop_seed=seed,
     )
     scene.on_enter()
     scene.index = 6
@@ -115,6 +119,71 @@ def shot_cutscene_stage(app, out, name, shot, title, subtitle, line_index=1):
     scene.fx.flash = 0.0
     app.scene = scene
     save(app, out, name)
+
+
+def shot_cutscene_family(app, out, name, key, shot, title, subtitle,
+                         line_index=1) -> None:
+    family, seed = cutscene_art.scene_backdrop(key)
+    scene = scenes.CutsceneScene(
+        app, story.PROLOGUE, lambda: None,
+        title=title, subtitle=subtitle, shot=shot,
+        backdrop=family, backdrop_seed=seed,
+    )
+    scene.on_enter()
+    for _ in range(20):
+        scene.update(1 / 60)
+    scene.index = line_index
+    scene.revealed = 999
+    scene.t = 3.0
+    scene.fx.flash = 0.0
+    app.scene = scene
+    save(app, out, name)
+
+
+def shot_cutscene_families(app, out) -> None:
+    """One screenshot for every FR-4 procedural backdrop family."""
+    for name, key, shot, title, subtitle in (
+        ("cutscene_deep_field.png", "prologue", "launch", "ПРОЛОГ", "ЭХО-7"),
+        ("cutscene_spiral.png", "intro:2", "swarm", "ВАХТА 2 — РОЙ", "ЭХО-7"),
+        ("cutscene_nebula_eye.png", "intro:10", "archive", "АРХИВ ПАМЯТИ", "ЭХО-7"),
+        ("cutscene_ember_clouds.png", "intro:8", "harvester", "ЖАТВА", "ЭХО-7"),
+        ("cutscene_accretion_disk.png", "intro:3", "warning", "ТРЕВОГА", "ЭХО-7"),
+        ("cutscene_eclipse.png", "intro:11", "shepherd", "ПАСТЫРЬ", "ЭХО-7"),
+    ):
+        shot_cutscene_family(app, out, name, key, shot, title, subtitle)
+
+
+def _plasma_scene(app, moment: float):
+    scene = scenes.PlayScene(app, LEVEL_BY_INDEX[8])
+    populate_play(scene, watch=8, aim_target=(320, 168))
+    scene.meteors.clear()
+    scene.enemies.clear()
+    scene.bullets.clear()
+    scene.fx = Fx()
+    for x, y, size, drift in ((86, 62, "medium", -4), (548, 74, "small", 3)):
+        m = Meteor(x, size, speed=0, drift=drift)
+        m.pos.update(x, y)
+        scene.meteors.append(m)
+    target = Meteor(320, "large", speed=0, drift=0)
+    target.pos.update(320, 168)
+    scene.meteors.append(target)
+    random.seed(17)
+    scene._explode_plasma(320, 168, 36, 2)
+    # In the live loop update_meteors strips dead rocks right after the blast.
+    scene.meteors = [m for m in scene.meteors if m.alive]
+    scene.fx.update(moment)
+    scene.score_shown = float(scene.score)
+    scene.fx.chroma = 0.0
+    scene.t = 8.0
+    return scene
+
+
+def shot_plasma_shatter(app, out) -> None:
+    """Three frames of a large meteor shattering under plasma."""
+    for i, moment in enumerate((0.03, 0.15, 0.35), start=1):
+        scene = _plasma_scene(app, moment)
+        app.scene = scene
+        save(app, out, f"plasma_shatter_{i}.png")
 
 
 def shot_boss_intro(app, out):
@@ -231,18 +300,175 @@ def shot_play(app, out):
     save(app, out, "gameplay.png")
 
 
-def shot_boss(app, out):
-    scene = scenes.PlayScene(app, LEVEL_BY_INDEX[9])
-    populate_play(scene, watch=9, boss="harvester", frame_time=12.0, aim_target=(452, 132))
+def _arena_screenshot_scene(app, kind: str, watch: int, *, phase: int,
+                            hp_ratio: float, frame_time: float = 8.0):
+    scene = scenes.PlayScene(app, LEVEL_BY_INDEX[watch])
     app.scene = scene
-    save(app, out, "boss_harvester.png")
+    scene.debug_enter_arena(kind)
+    scene.boss_warn = 0.0
+    scene.arena.grace = 0.0
+    scene.state = "play"
+    scene.state_t = 3.0
+    scene.t = frame_time
+    scene.arena_time = frame_time
+    scene.player.pos.update(640, 570)
+    scene.player.hull = 76
+    scene.player.shield = 1
+    scene.player.invuln = 0.0
+    scene.player.ship_angle = 0.0
+    scene.colony_hull = 71
+    scene.score = 18420
+    scene.shards = 3
+    scene.combo = 17
+    scene.combo_t = 1.9
+    scene.best_combo = 3
+    scene.score_shown = float(scene.score)
+    boss = scene.boss
+    boss.entering = False
+    boss.pos.update(*A.ARENA_ANCHOR)
+    boss.phase = phase
+    boss.hp = max(1, int(round(boss.max_hp * hp_ratio)))
+    boss.attack_t = 1.4
+    boss.telegraph_t = 0.0
+    boss.telegraph_kind = None
+    boss.invuln_t = 0.0
+    boss.phase_shift_t = 0.0
+    boss.flash = 0.0
+    aim = boss.pos - scene.player.pos
+    if aim.length_squared() > 0:
+        scene.player.aim = aim.normalize()
+        scene.player.last_aim = scene.player.aim.copy()
+    scene.player.ship_angle = math.degrees(
+        math.atan2(scene.player.aim.x, -scene.player.aim.y)
+    ) % 360.0
+    center = (
+        boss.pos * S.ARENA_CENTER_WEIGHT_BOSS
+        + scene.player.pos * S.ARENA_CENTER_WEIGHT_PLAYER
+    )
+    scene.camera.snap(center=center, zoom=A.ARENA_ZOOM_BASE, bounds=A.ARENA_BOUNDS)
+    scene.app.mouse_canvas = lambda clamp=False, _s=scene: tuple(
+        _s.camera.world_to_screen(_s.boss.pos)
+    ) if _s.boss is not None else (320.0, 180.0)
+    scene.fx.chroma = 0.0
+    scene.fx.flash = 0.0
+    scene.fx.flash_color = S.WHITE
+    scene.fx.shake.add(0.12)
+    scene.radio_line = None
+    scene.radio_t = 0.0
+    return scene
+
+
+def _arena_friendlies(scene) -> None:
+    p = scene.player.pos
+    aim = scene.player.aim
+    for dist in (54, 78, 102):
+        for side in (-0.10, 0.0, 0.10):
+            d = aim.rotate(math.degrees(side))
+            pos = p + aim * dist
+            scene.bullets.append(Bullet(pos.x, pos.y, d.x * S.BULLET_SPEED,
+                                        d.y * S.BULLET_SPEED))
+
+
+def shot_arena_transition(app, out) -> None:
+    scene = scenes.PlayScene(app, LEVEL_BY_INDEX[9])
+    app.scene = scene
+    scene.state = "play"
+    scene.spawn_boss("harvester")
+    scene.finish_boss_intro()
+    for _ in range(66):
+        scene.update(1 / 60)
+    scene.fx.chroma = 0.0
+    scene.arena_time = 1.1
+    save(app, out, "arena_transition.png")
+
+
+def shot_arena_harvester(app, out, name="arena_harvester.png") -> None:
+    scene = _arena_screenshot_scene(
+        app, "harvester", 9, phase=2, hp_ratio=0.42, frame_time=12.0,
+    )
+    boss = scene.boss
+    boss.telegraph_kind = "ring"
+    boss.telegraph_t = 0.33
+    boss.attack_t = 1.2
+    scene.spawn_arena_rock(520, 300, -60, 90, "small")
+    scene.spawn_arena_rock(760, 330, 70, 80, "small")
+    scene.bullets.append(Bullet(470, 420, 0, 120, friendly=False, radius=2))
+    scene.bullets.append(Bullet(840, 380, 0, 120, friendly=False, radius=2))
+    scene.drop_pickup(560, 500, "repair")
+    _arena_friendlies(scene)
+    scene.radio_line = (story.PHASE_LINES["harvester"][2], "sova")
+    scene.radio_t = 3.2
+    save(app, out, name)
+
+
+def shot_arena_shepherd(app, out, name="arena_shepherd.png") -> None:
+    scene = _arena_screenshot_scene(
+        app, "shepherd", 12, phase=2, hp_ratio=0.55, frame_time=20.0,
+    )
+    boss = scene.boss
+    boss.ray_glow_t = 0.8
+    boss.telegraph_kind = "ring"
+    boss.telegraph_t = 0.30
+    boss.attack_t = 1.0
+    scene.hazards.clear()
+    scene.spawn_ray(boss.pos.x, boss.pos.y, math.atan2(570 - 360, 640 - 640)
+                    + 0.35, length=900, width=16, warn=0.9, active=0.3,
+                    damage=14, color=S.MAGENTA, tracking=False)
+    scene.spawn_ray(640, 360, math.pi / 2 - 0.30, length=900, width=16,
+                    warn=0.0, active=0.18, damage=14, color=S.MAGENTA)
+    for i in range(4):
+        a = math.pi * 0.3 + i * 0.55
+        scene.bullets.append(Bullet(
+            640 + math.cos(a) * 70, 360 + math.sin(a) * 70,
+            math.cos(a) * 150, math.sin(a) * 150,
+            friendly=False, radius=2,
+        ))
+    _arena_friendlies(scene)
+    scene.radio_line = (story.PHASE_LINES["shepherd"][2], "sova")
+    scene.radio_t = 3.2
+    save(app, out, name)
+
+
+def shot_arena_herder(app, out, name="arena_herder.png") -> None:
+    scene = _arena_screenshot_scene(
+        app, "herder", 4, phase=2, hp_ratio=0.45, frame_time=14.0,
+    )
+    boss = scene.boss
+    direction = scene.player.pos - boss.pos
+    if direction.length_squared() > 0:
+        boss.dash_dir = direction.normalize()
+    boss.dash_state = "warn"
+    boss.dash_warn_t = 0.34
+    boss.attack_t = 1.0
+    scene.enemies.clear()
+    scene.spawn_arena_add("seeker", 520, 420)
+    scene.spawn_arena_add("ram", 770, 410)
+    for i in range(3):
+        a = math.pi / 2 + (i - 1) * 0.25
+        scene.bullets.append(Bullet(
+            640 + math.cos(a) * 50, 360 + math.sin(a) * 50,
+            math.cos(a) * 180, math.sin(a) * 180,
+            friendly=False, radius=2,
+        ))
+    _arena_friendlies(scene)
+    scene.radio_line = (story.PHASE_LINES["herder"][2], "sova")
+    scene.radio_t = 3.2
+    save(app, out, name)
+
+
+def shot_arena(app, out) -> None:
+    shot_arena_transition(app, out)
+    shot_arena_harvester(app, out)
+    shot_arena_shepherd(app, out)
+    shot_arena_herder(app, out)
+
+
+def shot_boss(app, out):
+    shot_arena_harvester(app, out, "boss_harvester.png")
 
 
 def shot_final(app, out):
-    scene = scenes.PlayScene(app, LEVEL_BY_INDEX[12])
-    populate_play(scene, watch=12, boss="shepherd", frame_time=20.0, aim_target=(468, 144))
-    app.scene = scene
-    save(app, out, "boss_shepherd.png")
+    shot_arena_shepherd(app, out, "boss_shepherd.png")
 
 
 def shot_station_briefing(app, out):
@@ -500,6 +726,46 @@ def shot_workshop_tab(app, out, tab: int, name: str) -> None:
     save(app, out, name)
 
 
+def _seed_intermission_profile(app) -> None:
+    _seed_workshop_profile(app)
+    app.progress["unlocked"] = 8
+    app.last_watch_summary = {
+        "watch": 7, "score": 48210, "shards": 4, "sparks": 137,
+    }
+
+
+def shot_intermission(app, out) -> None:
+    _seed_intermission_profile(app)
+    scene = intermission.IntermissionScene(app, 7)
+    app.scene = scene
+    scene.on_enter()
+    scene.t = 1.6
+    scene.stars.update(0.5, 0.28)
+    save(app, out, "intermission.png")
+
+
+def shot_intermission_weapons(app, out) -> None:
+    _seed_intermission_profile(app)
+    scene = intermission.IntermissionScene(app, 7)
+    app.scene = scene
+    scene.on_enter()
+    scene.t = 1.6
+    scene.open_weapons()
+    save(app, out, "intermission_weapons.png")
+
+
+def shot_intermission_workshop(app, out) -> None:
+    _seed_intermission_profile(app)
+    scene = intermission.IntermissionScene(app, 7)
+    app.scene = scene
+    scene.on_enter()
+    scene.t = 1.6
+    scene.open_workshop()
+    if scene.workshop is not None:
+        scene.workshop.t = 0.4
+    save(app, out, "intermission_workshop.png")
+
+
 def shot_workshop_weapons(app, out) -> None:
     shot_workshop_tab(app, out, 0, "workshop_weapons.png")
 
@@ -550,7 +816,10 @@ def main() -> None:
     shot_cutscene(app, out)
     shot_cutscene_stage(app, out, "cutscene_archive.png", "archive", "АРХИВ ПАМЯТИ", "ЭХО-7", 2)
     shot_cutscene_stage(app, out, "cutscene_beacon.png", "beacon", "ПОСЛЕДНИЙ СВЕТ", "ЭХО-7", 3)
+    shot_cutscene_families(app, out)
     shot_play(app, out)
+    shot_plasma_shatter(app, out)
+    shot_arena(app, out)
     shot_boss(app, out)
     shot_final(app, out)
     shot_boss_intro(app, out)
@@ -574,6 +843,9 @@ def main() -> None:
     shot_workshop_ship(app, out)
     shot_workshop_station(app, out)
     shot_workshop_station_overlay(app, out)
+    shot_intermission(app, out)
+    shot_intermission_weapons(app, out)
+    shot_intermission_workshop(app, out)
     shot_new_game_confirm(app, out)
     pygame.quit()
 

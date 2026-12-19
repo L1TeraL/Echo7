@@ -26,10 +26,11 @@ class WeaponSpec:
     pellets: int = 1
     spread: float = 0.0
     pierce: int = 0
-    splash_radius: int = 0
+    splash_radius: float = 0.0
     life: float = 0.0
     role: str = ""
     feature: str = ""
+    radius: float = 2.0
 
 
 # Hotkey order 1-4 is fixed by the spec.
@@ -38,30 +39,30 @@ WEAPON_ORDER = ("impulse", "fan", "lancet", "plasma")
 WEAPONS: dict[str, WeaponSpec] = {
     "impulse": WeaponSpec(
         id="impulse", name="ИМПУЛЬС", price=0,
-        cooldown=0.155, rapid_cd=0.085, speed=717, damage=1,
+        cooldown=0.155, rapid_cd=0.099, speed=717, damage=1,
         role="База",
         feature="Один точный выстрел. Поведение не меняется.",
     ),
     "fan": WeaponSpec(
         id="fan", name="ВЕЕР", price=90,
-        cooldown=0.34, rapid_cd=0.19, speed=717, damage=1,
+        cooldown=0.34, rapid_cd=0.22, speed=717, damage=1,
         pellets=3, spread=18,
         role="Толпа и ближний бой",
         feature="Три пули веером ±18°. По одиночной цели слабее импульса.",
     ),
     "lancet": WeaponSpec(
         id="lancet", name="ЛАНЦЕТ", price=120,
-        cooldown=0.46, rapid_cd=0.25, speed=860, damage=2,
-        pierce=2,
+        cooldown=0.46, rapid_cd=0.292, speed=860, damage=2,
+        pierce=2, radius=2.4,
         role="Цепочки и плотные ряды",
         feature="Пробивает до 3 целей подряд; каждая цель — один раз за снаряд.",
     ),
     "plasma": WeaponSpec(
         id="plasma", name="ПЛАЗМА", price=160,
-        cooldown=0.66, rapid_cd=0.36, speed=360, damage=2,
-        splash_radius=36, life=1.5,
+        cooldown=0.66, rapid_cd=0.42, speed=360, damage=2,
+        splash_radius=64.8, life=1.5,
         role="Взрыв по площади",
-        feature="Медленный сгусток: взрыв R36 при контакте или через 1.5 с.",
+        feature="Медленный сгусток: взрыв R64.8 при контакте или через 1.5 с.",
     ),
 }
 

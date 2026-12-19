@@ -7,6 +7,7 @@ import random
 import pygame
 
 from . import art
+from . import palette as P
 from . import settings as S
 
 
@@ -98,6 +99,78 @@ class Floater:
         if t < 0.4 and int(t * 30) % 2 == 0:
             return
         font.draw(surf, self.text, int(self.x), int(self.y), self.color, self.scale, align="center")
+
+
+class ShatterChunk:
+    """A rotating polygon of rock thrown out by a plasma shatter."""
+
+    __slots__ = ("x", "y", "vx", "vy", "angle", "spin", "size", "shape",
+                 "color", "life", "max_life", "gravity", "drag")
+
+    def __init__(self, x, y, vx, vy, color, size, gravity, drag, life, shape):
+        self.x, self.y = x, y
+        self.vx, self.vy = vx, vy
+        self.angle = random.uniform(0, math.tau)
+        self.spin = random.uniform(-9.0, 9.0)
+        self.size = size
+        self.shape = shape
+        self.color = color
+        self.life = self.max_life = life
+        self.gravity = gravity
+        self.drag = drag
+
+    def update(self, dt: float) -> bool:
+        self.life -= dt
+        if self.life <= 0:
+            return False
+        self.vy += self.gravity * dt
+        damp = max(0.0, 1.0 - self.drag * dt)
+        self.vx *= damp
+        self.vy *= damp
+        self.x += self.vx * dt
+        self.y += self.vy * dt
+        self.angle += self.spin * dt
+        if self.y > S.HEIGHT + 8:
+            return False
+        return True
+
+    def draw(self, surf: pygame.Surface) -> None:
+        c = math.cos(self.angle)
+        s = math.sin(self.angle)
+        pts = [
+            (int(round(self.x + px * c - py * s)),
+             int(round(self.y + px * s + py * c)))
+            for px, py in self.shape
+        ]
+        if len(pts) >= 3:
+            pygame.draw.polygon(surf, self.color, pts)
+
+
+class ShatterCrack:
+    """Short radial crack/flash line for the first frames of a shatter."""
+
+    __slots__ = ("x", "y", "vx", "vy", "life", "max_life", "color", "size")
+
+    def __init__(self, x, y, vx, vy, life, color, size=1):
+        self.x, self.y = x, y
+        self.vx, self.vy = vx, vy
+        self.life = self.max_life = life
+        self.color = color
+        self.size = size
+
+    def update(self, dt: float) -> bool:
+        self.life -= dt
+        if self.life <= 0:
+            return False
+        self.x += self.vx * dt
+        self.y += self.vy * dt
+        return True
+
+    def draw(self, surf: pygame.Surface) -> None:
+        pygame.draw.line(surf, self.color,
+                         (int(self.x), int(self.y)),
+                         (int(self.x + self.vx * 0.045), int(self.y + self.vy * 0.045)),
+                         self.size)
 
 
 class ScreenShake:
@@ -216,6 +289,8 @@ class Fx:
         self.particles: list[Particle] = []
         self.rings: list[Ring] = []
         self.floaters: list[Floater] = []
+        self.chunks: list[ShatterChunk] = []
+        self.cracks: list[ShatterCrack] = []
         self.shake = ScreenShake()
         self.flash = 0.0
         self.flash_color = (255, 255, 255)
@@ -307,11 +382,92 @@ class Fx:
     def floater(self, x, y, text, color=S.WHITE, life=0.9, scale=1, vy=-18.0):
         self.floaters.append(Floater(x, y, text, color, life, scale, vy))
 
+    def shatter_meteor(self, x: float, y: float, radius: float, size: str) -> None:
+        """Plasma shatter: brief flash, radial cracks, rock chunks, dust/sparks."""
+        if size == "large":
+            chunk_count = random.randint(13, 16)
+            dust_count = 8
+            spark_count = 14
+            crack_count = 5
+        elif size == "medium":
+            chunk_count = random.randint(9, 11)
+            dust_count = 7
+            spark_count = 12
+            crack_count = 4
+        else:
+            chunk_count = random.randint(6, 8)
+            dust_count = 5
+            spark_count = 10
+            crack_count = 3
+
+        # Brief white-amber flash and radial crack streaks (0-0.08 s).
+        white = P.STEEL[6]
+        amber_hot = P.AMBER[6]
+        self.flash = max(self.flash, min(0.07, 0.06 if size == "large" else 0.05))
+        self.flash_color = (255, 236, 190)
+        for _ in range(crack_count):
+            a = random.uniform(0, math.tau)
+            dist = random.uniform(radius * 0.25, radius * 0.75)
+            speed = random.uniform(95.0, 150.0)
+            self.cracks.append(ShatterCrack(
+                x + math.cos(a) * dist, y + math.sin(a) * dist,
+                math.cos(a) * speed, math.sin(a) * speed,
+                random.uniform(0.05, 0.08),
+                white if random.random() < 0.55 else amber_hot,
+                1,
+            ))
+
+        # Rock chunks: irregular small polygons, radial velocities and gravity.
+        palette = (
+            P.STEEL[2], P.STEEL[3], P.AMBER[3], P.AMBER[4],
+            P.AMBER[3], P.STEEL[3], P.AMBER[6], P.STEEL[6],
+        )
+        for _ in range(chunk_count):
+            a = random.uniform(0, math.tau)
+            speed = random.uniform(55.0, 160.0)
+            half = random.uniform(1.2, 2.9)  # 2-6 px across
+            sides = random.choice((4, 5, 4, 3))
+            shape = []
+            for i in range(sides):
+                ang = math.tau * i / sides + random.uniform(-0.35, 0.35)
+                rr = half * random.uniform(0.55, 1.0)
+                shape.append((math.cos(ang) * rr, math.sin(ang) * rr))
+            color = random.choice(palette)
+            gravity = random.uniform(220.0, 260.0)
+            drag = random.uniform(0.25, 0.55)
+            life = random.uniform(0.45, 0.85)
+            self.chunks.append(ShatterChunk(
+                x + math.cos(a) * radius * 0.35,
+                y + math.sin(a) * radius * 0.35,
+                math.cos(a) * speed, math.sin(a) * speed,
+                color, half, gravity, drag, life, tuple(shape),
+            ))
+
+        # Grey-steel and dark-amber dust.
+        self.smoke(x, y, dust_count // 2, P.STEEL[3], 22.0, 0.8)
+        self.smoke(x, y, dust_count - dust_count // 2, P.AMBER[2], 18.0, 0.9)
+
+        # Amber and white sparks.
+        self.spark(x, y, P.AMBER[4], spark_count - 4, 140.0, 0.42, 1)
+        self.spark(x, y, P.STEEL[6], 4, 165.0, 0.30, 1)
+
+        # One expanding shock ring sized to the rock.
+        self.rings.append(Ring(x, y, int(radius) + 7, 0.30, P.AMBER[5], 2))
+        self.shake.add(0.12 if size == "medium" else (0.15 if size == "large" else 0.08))
+        self.chroma = max(self.chroma, 0.12)
+        self.impact_frame = max(self.impact_frame, 0.04)
+        if len(self.chunks) > 112:
+            del self.chunks[: len(self.chunks) - 112]
+
     # -- lifecycle -----------------------------------------------------
     def update(self, dt: float) -> None:
         self.particles = [p for p in self.particles if p.update(dt)]
         self.rings = [r for r in self.rings if r.update(dt)]
         self.floaters = [f for f in self.floaters if f.update(dt)]
+        self.chunks = [c for c in self.chunks if c.update(dt)]
+        self.cracks = [c for c in self.cracks if c.update(dt)]
+        if len(self.chunks) > 112:
+            del self.chunks[: len(self.chunks) - 112]
         self.shake.update(dt)
         self.flash = max(0.0, self.flash - dt * 2.4)
         self.chroma = max(0.0, self.chroma - dt * 1.1)
@@ -320,8 +476,12 @@ class Fx:
             del self.particles[: len(self.particles) - 900]
 
     def draw(self, surf: pygame.Surface) -> None:
+        for c in self.chunks:
+            c.draw(surf)
         for p in self.particles:
             p.draw(surf)
+        for c in self.cracks:
+            c.draw(surf)
         for r in self.rings:
             r.draw(surf)
         for f in self.floaters:

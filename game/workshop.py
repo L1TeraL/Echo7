@@ -484,7 +484,7 @@ class WorkshopScene(Scene):
         surf.blit(self.sky, (0, 0))
         art.blit_glow(surf, S.WIDTH / 2, S.HEIGHT - 34, 200, S.AMBER, 9)
         self.stars.draw(surf, self.t)
-        surf.blit(self.planet, (404, -20))
+        art.blit_planet(surf, self.planet, 522, 98)
         surf.blit(self.colony, (0, S.HEIGHT - self.colony.get_height()))
         art.draw_docked_ship(surf, 448, 330, self.t)
         art.draw_beacon(surf, self.t, S.WIDTH / 2, S.HEIGHT - 4, self.beacon)

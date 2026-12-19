@@ -65,6 +65,11 @@ def test_clearing_watch_six_opens_the_original_arc(app) -> None:
     assert app.scene.lines == story.OUTROS[6]
     _finish_current_dialogue(app)
     advance(app, 0.5)
+    from game import intermission
+    assert isinstance(app.scene, intermission.IntermissionScene)
+    assert app.scene.watch == 6
+    app.scene.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN))
+    advance(app, 0.5)
     assert isinstance(app.scene, scenes.DialogueScene)
     assert app.scene.lines == story.INTROS[7]
     assert "ВАХТА 7" in app.scene.title
@@ -88,12 +93,29 @@ def test_boss_releases_three_memory_shards(app) -> None:
     scene.update(1 / 60)
     scene.update(0.1)
     assert scene.boss is not None
+    assert scene.state == "boss_intro"
     boss = scene.boss
+    # Boss is invulnerable while the intro and arena transition play.
+    boss.damage(999, scene)
+    assert boss.alive and scene.shards == 0
+    scene.finish_boss_intro()
+    assert scene.state == "arena_enter"
+    assert scene.arena.active
+    boss.damage(999, scene)
+    assert boss.alive and scene.shards == 0
+    for _ in range(180):
+        scene.update(1 / 60)
+        if scene.state == "play":
+            break
+    assert scene.state == "play"
+    assert scene.arena.active
     boss.damage(999, scene)
     assert scene.shards == 3
     assert scene.state == "boss_dying"
-    for _ in range(150):
+    for _ in range(240):
         scene.update(1 / 60)
+        if scene.state == "done":
+            break
     assert scene.state in ("cleared", "done")
 
 
@@ -225,10 +247,10 @@ def test_title_help_screen_renders(app) -> None:
     assert app.canvas.get_size() == (S.WIDTH, S.HEIGHT)
 
 
-def test_final_boss_is_tougher_but_smaller(app) -> None:
+def test_final_boss_is_tougher_with_arena_hitbox(app) -> None:
     assert 300 <= Shepherd.max_hp <= 320
-    # The old radius was 44, which hid the whole arena behind the eye.
-    assert Shepherd.radius <= 32
+    # Arena-scale Shepherd: 36 px hitbox for the ~0.82 visual scale.
+    assert 34 <= Shepherd.radius <= 38
 
 
 def test_boss_spawn_opens_a_cutscene_before_the_fight(app) -> None:
@@ -240,14 +262,22 @@ def test_boss_spawn_opens_a_cutscene_before_the_fight(app) -> None:
     assert scene.state == "boss_intro"
     assert scene.boss is not None
     assert scene.boss_intro_lines == story.BOSS_INTROS["shepherd"]
-    # Space skips typing, then advances to the fight.
+    # Space skips typing, then advances to the arena transition first.
     for _ in range(20):
         scene.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE))
         scene.update(0.05)
+        if scene.state == "arena_enter":
+            break
+    assert scene.state == "arena_enter"
+    assert scene.arena.active
+    for _ in range(180):
+        scene.update(1 / 60)
         if scene.state == "play":
             break
     assert scene.state == "play"
+    assert scene.arena.active
     assert scene.boss_warn > 0
+    assert scene.arena.grace > 0
 
 
 def test_boss_defeat_plays_a_cutscene_before_the_watch_outro(app) -> None:
@@ -349,14 +379,36 @@ def test_campaign_steps_never_skip_a_watch(app, monkeypatch) -> None:
     for watch in range(1, S.WATCH_COUNT):
         app.progress["days_done"] = []
         calls.clear()
-        app._after_outro(watch)
+        app._continue_between_watches(watch)
         assert calls, watch
         kind = calls[0][0]
         target = calls[0][1] if kind == "watch" else calls[0][2]
         assert target == watch + 1, (watch, calls)
     calls.clear()
+    app._after_watch(S.WATCH_COUNT - 1)
+    assert calls == []  # watch 12 goes to an ending, not watch 13
+    app.show_ending = lambda kind=None: calls.append(("ending", kind))
+    calls.clear()
     app._after_watch(S.WATCH_COUNT)
-    assert calls == []  # the last watch goes to an ending instead of watch 13
+    assert calls == [("ending", None)]
+
+
+def test_intermission_appears_after_outro_and_test_run_skips_it(app, monkeypatch) -> None:
+    from game import intermission
+
+    app.start_watch(1, intro=False)
+    advance(app, 0.5)
+    app._after_outro(1)
+    advance(app, 0.5)
+    assert isinstance(app.scene, intermission.IntermissionScene)
+    assert app.scene.watch == 1
+
+    # F2 test runs skip the screen and use the old direct transition.
+    calls: list[tuple] = []
+    monkeypatch.setattr(app, "start_watch", lambda index, intro=True: calls.append(("watch", index)))
+    app.test_run = True
+    app._after_outro(1)
+    assert calls == [("watch", 2)]
 
 
 # ---------------------------------------------------------------------------
