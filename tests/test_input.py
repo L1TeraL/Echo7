@@ -48,10 +48,12 @@ def test_q_quits_pause_on_russian_layout(app) -> None:
     assert app.running
 
 
-def test_q_exits_from_title_on_russian_layout(app) -> None:
+def test_escape_and_q_never_exit_from_title(app) -> None:
     assert isinstance(app.scene, scenes.TitleScene)
+    app.handle_event(key_event(pygame.KSCAN_ESCAPE, pygame.K_ESCAPE))
     app.handle_event(key_event(pygame.KSCAN_Q, 0x439))
-    assert app.running is False
+    assert app.running is True
+    assert isinstance(app.scene, scenes.TitleScene)
 
 
 def test_h_closes_help_on_russian_layout(app) -> None:

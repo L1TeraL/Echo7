@@ -8,6 +8,7 @@ import random
 import pygame
 
 from . import art
+from . import campaign
 from . import cutscene_art
 from . import progression
 from . import save as save_mod
@@ -42,33 +43,25 @@ def fit_integer_window_size(desktop_w: int, desktop_h: int) -> tuple[int, int]:
 
 
 def compute_initial_window_size(desktop_w: int, desktop_h: int) -> tuple[int, int]:
-    """Pick a centred 16:9 window that fills most of the desktop.
+    """Initial client size for the framed window filling the desktop.
 
-    Pure helper so the sizing rules can be tested without a real display.
-    Uses 94% of the width and 90% of the height as safe margins for window
-    borders, the title bar and a taskbar/dock.  Falls back to the base
-    canvas size when the desktop is implausibly small.
+    The game launches as a normal window with the native OS frame, not in
+    exclusive fullscreen.  The initial size hugs the desktop edges leaving
+    just enough room for the title bar / menu bar (the real desktop run then
+    lets SDL maximise the window to the exact usable work area).  Pure helper
+    so sizing rules can be tested without a display.
     """
+    fallback = (S.WIDTH * S.DEFAULT_SCALE, S.HEIGHT * S.DEFAULT_SCALE)
     try:
         dw, dh = int(desktop_w), int(desktop_h)
     except (TypeError, ValueError):
-        return S.WIDTH * S.DEFAULT_SCALE, S.HEIGHT * S.DEFAULT_SCALE
+        return fallback
     if dw <= 0 or dh <= 0:
-        return S.WIDTH * S.DEFAULT_SCALE, S.HEIGHT * S.DEFAULT_SCALE
-    max_w = int(dw * 0.94)
-    max_h = int(dh * 0.90)
-    if max_w <= 0 or max_h <= 0:
+        return fallback
+    if dw < S.WIDTH or dh < S.HEIGHT:
         return S.WIDTH, S.HEIGHT
-    w = min(max_w, int(max_h * S.WIDTH / S.HEIGHT))
-    h = round(w * S.HEIGHT / S.WIDTH)
-    if w < S.WIDTH or h < S.HEIGHT:
-        return S.WIDTH, S.HEIGHT
-    # Never exceed the usable desktop even after rounding.
-    while w > max_w or h > max_h:
-        w = max(S.WIDTH, w - 1)
-        h = round(w * S.HEIGHT / S.WIDTH)
-        if w == S.WIDTH:
-            break
+    w = max(S.WIDTH, dw - 2)
+    h = max(S.HEIGHT, dh - 80)
     return w, h
 
 
@@ -162,20 +155,33 @@ class App:
         self.headless = headless
         self.pixel_perfect = bool(pixel_perfect)
         self._explicit_scale = scale is not None
-        if scale is not None:
-            self.scale = max(1, int(scale))
-            self._windowed_size = (S.WIDTH * self.scale, S.HEIGHT * self.scale)
-        else:
-            self.scale = S.DEFAULT_SCALE
-            desktop = self._desktop_size()
-            if desktop is None:
-                self._windowed_size = (S.WIDTH * S.DEFAULT_SCALE, S.HEIGHT * S.DEFAULT_SCALE)
-            elif self.pixel_perfect:
-                self._windowed_size = fit_integer_window_size(*desktop)
-                self.scale = self._windowed_size[0] // S.WIDTH
+        # The game always launches in a standard framed window, never in
+        # exclusive fullscreen.  On a real desktop the window fills the
+        # available screen area; headless/CI runs keep a small virtual window
+        # so tests can address pixels without a display.
+        if self.headless:
+            if scale is not None:
+                self.scale = max(1, int(scale))
+                self._windowed_size = (S.WIDTH * self.scale, S.HEIGHT * self.scale)
             else:
-                self._windowed_size = compute_initial_window_size(*desktop)
-        self.fullscreen = fullscreen
+                self.scale = S.DEFAULT_SCALE
+                desktop = self._desktop_size()
+                if desktop is None:
+                    self._windowed_size = (S.WIDTH * S.DEFAULT_SCALE, S.HEIGHT * S.DEFAULT_SCALE)
+                elif self.pixel_perfect:
+                    self._windowed_size = fit_integer_window_size(*desktop)
+                    self.scale = self._windowed_size[0] // S.WIDTH
+                else:
+                    self._windowed_size = compute_initial_window_size(*desktop)
+        else:
+            desktop = self._desktop_size()
+            if desktop is not None:
+                dw, dh = desktop
+            else:
+                dw, dh = S.WIDTH * S.DEFAULT_SCALE, S.HEIGHT * S.DEFAULT_SCALE
+            self._windowed_size = compute_initial_window_size(dw, dh)
+            self.scale = max(1, min(dw // S.WIDTH, dh // S.HEIGHT) or 1)
+        self.fullscreen = False
         self.window = self._make_window()
         self.view_rect = pygame.Rect(0, 0, self.window.get_width(), self.window.get_height())
         self.view_scale = 1.0
@@ -191,6 +197,7 @@ class App:
         self.stats = RunStats()
         # Runtime-only summary for the intermission screen; never serialized.
         self.last_watch_summary: dict | None = None
+        self.last_boss_cleared = False
         self.current_watch = 1
         self.test_run = False
         self.held: set[int] = set()
@@ -234,24 +241,45 @@ class App:
             return None
         return dw, dh
 
+    def _maximise_window(self) -> None:
+        """Ask SDL to fit the framed window to the desktop work area."""
+        try:
+            from pygame._sdl2.video import Window
+
+            window = Window.from_display_module()
+            if window is not None:
+                window.maximize()
+        except Exception:
+            # Maximising is a nicety; the computed initial size still fills
+            # the desktop even if the SDL window API is unavailable.
+            pass
+
     def _make_window(self) -> pygame.Surface:
+        # Standard framed window (RESIZABLE keeps native title bar, frame and
+        # macOS zoom/fullscreen controls fully functional).  Never FULLSCREEN.
         flags = pygame.RESIZABLE
-        if self.fullscreen:
-            flags |= pygame.FULLSCREEN
-            # Fullscreen should use the native desktop mode so an integer
-            # pixel scale can fill it (3x on 1080p, 4x on 1440p).
-            desktop = self._desktop_size()
-            size = desktop if desktop else self._windowed_size
-        else:
-            size = self._windowed_size
-        return pygame.display.set_mode(size, flags)
+        try:
+            window = pygame.display.set_mode(self._windowed_size, flags)
+        except pygame.error:
+            window = pygame.display.set_mode(self._windowed_size)
+        if not self.headless:
+            self._maximise_window()
+            surf = pygame.display.get_surface()
+            if surf is not None:
+                window = surf
+                self._windowed_size = window.get_size()
+        return window
 
     def _compute_view(self, w: int, h: int) -> tuple[int, int, int, int, float]:
         scale = min(w / S.WIDTH, h / S.HEIGHT)
         if scale <= 0:
             scale = 1.0
         if self.pixel_perfect and scale >= 1.0:
-            scale = float(int(scale))
+            # Prefer a crisp whole-number pixel grid, but only while it does
+            # not waste most of a non-16:9 screen (e.g. 4:3 or 16:10).
+            whole = float(int(scale))
+            if whole >= 1.0 and whole / scale >= 0.85:
+                scale = whole
         view_w = max(1, round(S.WIDTH * scale))
         view_h = max(1, round(S.HEIGHT * scale))
         ox = (w - view_w) // 2
@@ -267,8 +295,8 @@ class App:
     def window_to_canvas(self, pos) -> tuple[float, float]:
         """Map a window-space point into canvas coordinates.
 
-        Coordinates may fall outside the canvas when the cursor is over a
-        letterbox bar; callers clamp when they need a point inside the canvas.
+        Coordinates may fall slightly outside the canvas when the cursor is
+        over the edge-fill strip; callers clamp when they need a point inside.
         """
         mx, my = pos[0], pos[1]
         rect = self.view_rect
@@ -338,10 +366,13 @@ class App:
         if event.type == pygame.QUIT:
             self.running = False
             return
-        if event.type == pygame.VIDEORESIZE and not self.fullscreen:
+        if event.type == pygame.VIDEORESIZE:
             size = (max(S.WIDTH, event.w), max(S.HEIGHT, event.h))
             self._windowed_size = size
-            self.window = pygame.display.set_mode(size, pygame.RESIZABLE)
+            try:
+                self.window = pygame.display.set_mode(size, pygame.RESIZABLE)
+            except pygame.error:
+                pass
             self._scan_size = (0, 0)
             self._sync_view_rect()
             return
@@ -349,7 +380,8 @@ class App:
         if event.type == pygame.KEYDOWN:
             self.held.add(event.key)
             if event.key == pygame.K_F11:
-                self.toggle_fullscreen()
+                # Windowed-only build: no in-game switch to fullscreen or a
+                # small window; the native OS window controls own the window.
                 return
             if event.key == pygame.K_m:
                 muted = self.audio.toggle_mute()
@@ -374,15 +406,8 @@ class App:
             self.scene.handle_event(event)
 
     def toggle_fullscreen(self) -> None:
-        if not self.fullscreen:
-            # Remember the windowed rectangle before SDL switches to fullscreen.
-            w, h = self.window.get_size()
-            if w > 0 and h > 0:
-                self._windowed_size = (w, h)
-        self.fullscreen = not self.fullscreen
-        self.window = self._make_window()
-        self._scan_size = (0, 0)
-        self._sync_view_rect()
+        """Legacy no-op: the game no longer leaves its framed window."""
+        self.fullscreen = False
 
     # ------------------------------------------------------------------
     def update(self, dt: float) -> None:
@@ -428,9 +453,31 @@ class App:
         ox, oy, view_w, view_h, scale = self._compute_view(w, h)
         self.view_rect = pygame.Rect(ox, oy, view_w, view_h)
         self.view_scale = scale
-        self.window.fill((0, 0, 0))
         scaled = pygame.transform.scale(self.canvas, (view_w, view_h))
-        self.window.blit(scaled, (ox, oy))
+        if ox <= 0 and oy <= 0 and view_w == w and view_h == h:
+            self.window.blit(scaled, (0, 0))
+        else:
+            # No unused black bars: continue the outermost scene pixels into
+            # any remaining strip so the picture always fills the window while
+            # the crisp 16:9 view keeps its native proportions and mapping.
+            self.window.fill((0, 0, 0))
+            self.window.blit(scaled, (ox, oy))
+            if oy > 0:
+                top = scaled.subsurface((0, 0, view_w, 1))
+                self.window.blit(pygame.transform.scale(top, (view_w, oy)), (0, 0))
+                bot = scaled.subsurface((0, view_h - 1, view_w, 1))
+                self.window.blit(
+                    pygame.transform.scale(bot, (view_w, max(1, h - oy - view_h))),
+                    (0, oy + view_h),
+                )
+            if ox > 0:
+                left = scaled.subsurface((0, 0, 1, view_h))
+                right = scaled.subsurface((view_w - 1, 0, 1, view_h))
+                self.window.blit(pygame.transform.scale(left, (ox, h)), (0, 0))
+                self.window.blit(
+                    pygame.transform.scale(right, (max(1, w - ox - view_w), h)),
+                    (ox + view_w, 0),
+                )
         if self.scanlines_on:
             self.window.blit(self._scanlines_for((view_w, view_h)), (ox, oy))
         pygame.display.flip()
@@ -547,6 +594,7 @@ class App:
     def reset_run(self) -> None:
         self.stats = RunStats()
         self.last_watch_summary = None
+        self.last_boss_cleared = False
 
     def _bank_sparks(self, scene, amount) -> None:
         """Add a finished run's provisional sparks to the wallet exactly once."""
@@ -638,6 +686,7 @@ class App:
             "shards": int(result.get("shards", 0)),
             "sparks": max(0, int(result.get("sparks", 0) or 0)),
         }
+        self.last_boss_cleared = bool(result.get("boss_cleared", False))
         self.stats.score += result["score"]
         self.stats.shards += result["shards"]
         self.stats.kills += result["kills"]
@@ -668,6 +717,14 @@ class App:
     def _after_watch(self, watch: int) -> None:
         """Continue the campaign after an optional boss epilogue cutscene."""
         if watch >= S.WATCH_COUNT:
+            chapter = campaign.chapter_for_watch(watch)
+            if (
+                chapter is not None
+                and campaign.is_chapter_final_watch(watch)
+                and getattr(self, "last_boss_cleared", False)
+            ):
+                self.show_chapter_complete(chapter)
+                return
             self.show_ending()
             return
         outro = story.OUTROS.get(watch)
@@ -799,6 +856,12 @@ class App:
             shot=info.get("shot", "space"),
         )
 
+    def show_chapter_complete(self, chapter) -> None:
+        """Milestone screen after the chapter's final boss is defeated."""
+        self.go(lambda: scenes.ChapterCompleteScene(
+            self, chapter, on_done=lambda: self.show_ending(),
+        ))
+
     def _show_epilogue(self, kind: str) -> None:
         snapshot = self.stats.as_dict()
         echo = story.epilogue_echo(self.progress.get("day_choices", {}))
@@ -829,19 +892,7 @@ class App:
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="ECHO-7: The Last Light")
-    parser.add_argument(
-        "--scale",
-        type=int,
-        default=None,
-        help="масштаб окна; по умолчанию окно почти на весь экран",
-    )
-    parser.add_argument("--fullscreen", action="store_true")
-    parser.add_argument("--headless", action="store_true")
-    parser.add_argument(
-        "--soft-fit",
-        action="store_true",
-        help="дробный масштаб на всё окно (может давать дрожание пикселей)",
-    )
+    parser.add_argument("--headless", action="store_true", help="hidden/dummy run for CI")
     parser.add_argument("--frames", type=int, default=None, help="quit after N frames (CI)")
     parser.add_argument("--skip-menu", action="store_true", help="jump straight into watch 1")
     args = parser.parse_args(argv)
@@ -858,11 +909,10 @@ def main(argv: list[str] | None = None) -> None:
             save_path = os.path.join(tempfile.mkdtemp(prefix="echo7-headless-"), S.SAVE_FILE)
 
     app = App(
-        scale=args.scale,
-        fullscreen=args.fullscreen,
+        scale=None,
         headless=args.headless,
         save_path=save_path,
-        pixel_perfect=not args.soft_fit,
+        pixel_perfect=True,
     )
     if args.skip_menu:
         from . import scenes

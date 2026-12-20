@@ -14,8 +14,11 @@ def _fresh(**overrides) -> dict:
 
 def test_catalog_prices_limits_and_order_match_the_spec() -> None:
     assert prog.WEAPON_ORDER == ("impulse", "fan", "lancet", "plasma")
-    assert [prog.WEAPONS[w].price for w in prog.WEAPON_ORDER] == [0, 90, 120, 160]
+    assert [prog.WEAPONS[w].price for w in prog.WEAPON_ORDER] == [0, 80, 110, 150]
+    assert [prog.WEAPONS[w].unlock_watch for w in prog.WEAPON_ORDER] == [1, 3, 5, 7]
     assert prog.UPGRADE_ORDER["ship"] == ("armor", "engine", "shield", "weapon")
+    assert "triple_beam" not in prog.UPGRADES["ship"]
+    assert "triple_beam" not in prog.UPGRADE_ORDER["ship"]
     assert prog.UPGRADE_ORDER["station"] == ("oxygen", "manipulator", "circuit")
 
     assert prog.UPGRADES["ship"]["armor"].prices == (70, 100, 140)
@@ -27,25 +30,25 @@ def test_catalog_prices_limits_and_order_match_the_spec() -> None:
     assert prog.UPGRADES["station"]["circuit"].prices == (110,)
     assert [prog.UPGRADES[t][u].max_level for t in ("ship", "station") for u in prog.UPGRADE_ORDER[t]] == [3, 3, 3, 3, 2, 2, 1]
 
-    assert prog.TOTAL_WEAPON_COST == 370
+    assert prog.TOTAL_WEAPON_COST == 340
     assert prog.TOTAL_SHIP_COST == 1260
     assert prog.TOTAL_STATION_COST == 410
-    assert prog.TOTAL_CATALOG_COST == 2040
+    assert prog.TOTAL_CATALOG_COST == 2010
 
 
 def test_weapon_spec_falls_back_to_impulse() -> None:
     assert prog.weapon_spec("impulse").cooldown == 0.155
     assert prog.weapon_spec("fan").pellets == 3
     assert prog.weapon_spec("lancet").pierce == 2
-    assert prog.weapon_spec("plasma").splash_radius == 36
+    assert prog.weapon_spec("plasma").splash_radius == 64.8
     assert prog.weapon_spec("unknown") is prog.WEAPONS["impulse"]
     assert prog.weapon_spec(None) is prog.WEAPONS["impulse"]
 
 
 def test_buy_weapon_spends_selects_and_rejects_bad_cases() -> None:
-    p = _fresh(sparks=200)
+    p = _fresh(sparks=200, unlocked=7)
     assert prog.buy_weapon(p, "fan") is True
-    assert p["sparks"] == 110
+    assert p["sparks"] == 120
     assert p["owned_weapons"] == ["impulse", "fan"]
     assert p["active_weapon"] == "fan"
 
@@ -59,10 +62,13 @@ def test_buy_weapon_spends_selects_and_rejects_bad_cases() -> None:
     before = copy.deepcopy(p)
     assert prog.buy_weapon(p, "plasma") is False
     assert p == before
+    # Locked weapons cannot be bought even with enough sparks.
+    locked = _fresh(sparks=500, unlocked=1)
+    assert prog.buy_weapon(locked, "fan") is False
 
 
 def test_select_weapon_only_from_owned() -> None:
-    p = _fresh(sparks=500)
+    p = _fresh(sparks=500, unlocked=7)
     assert prog.select_weapon(p, "fan") is False
     assert prog.buy_weapon(p, "fan") is True
     assert prog.buy_weapon(p, "lancet") is True
@@ -120,7 +126,7 @@ def test_stats_zero_levels_and_max_levels() -> None:
         "circuit": False,
     }
 
-    p["ship_upgrades"] = {"armor": 3, "engine": 3, "shield": 3, "weapon": 3}
+    p["ship_upgrades"] = {"armor": 3, "engine": 3, "shield": 3, "weapon": 3, "triple_beam": 1}
     p["station_upgrades"] = {"oxygen": 2, "manipulator": 2, "circuit": 1}
     ship = prog.ship_stats(p)
     assert ship["armor_bonus"] == 45
@@ -129,6 +135,8 @@ def test_stats_zero_levels_and_max_levels() -> None:
     assert ship["shield_cap"] == 5
     assert ship["fire_rate_mult"] == 1.15
     assert ship["bullet_speed_mult"] == 1.15
+    assert "universal_triple" not in ship
+    assert prog.buy_upgrade(p, "ship", "triple_beam") is False
     station = prog.station_stats(p)
     assert station["oxygen_mult"] == 1.3
     assert station["repair_speed_mult"] == 1.24

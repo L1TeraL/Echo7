@@ -1,6 +1,6 @@
 """Orbital boss arena: constants, camera and runtime state.
 
-The arena is a 1280x720 world observed through a 640x360 viewport.  The
+The arena is a 1920x1080 world observed through a 640x360 viewport.  The
 camera follows a weighted midpoint between the boss anchor and the player,
 leads slightly with the player's velocity and zooms out just enough to keep
 the fight readable.  Nothing here imports scenes or reads files.
@@ -21,6 +21,8 @@ ARENA_BOUNDS = pygame.Rect(
     S.ARENA_W - 2 * S.ARENA_MARGIN,
     S.ARENA_H - 2 * S.ARENA_MARGIN,
 )
+SHEPHERD_BOUNDS = pygame.Rect(S.SHEPHERD_AREA)
+SHEPHERD_BOUNDS = SHEPHERD_BOUNDS.clip(ARENA_BOUNDS)
 ARENA_ANCHOR = S.ARENA_ANCHOR
 PLAYER_SPAWN = S.PLAYER_SPAWN
 ARENA_ZOOM_BASE = S.ARENA_ZOOM_BASE
@@ -76,6 +78,24 @@ class ArenaCamera:
             self.center.y = r.centery
         else:
             self.center.y = max(min_y, min(max_y, self.center.y))
+
+    def _keep_player_in_view(self, center: pygame.Vector2, player: pygame.Vector2,
+                             zoom: float) -> pygame.Vector2:
+        """Bias a camera centre so the player ship never leaves the viewport.
+
+        The weighted boss/player midpoint can lag far behind when the player
+        uses the expanded arena to circle or retreat; clamping the centre to a
+        safe box around the player keeps flying readable while the boss still
+        gets framed whenever it is within reach.  Pure function of its inputs
+        (no dt), so camera smoothing stays frame-rate independent.
+        """
+        zoom = max(0.05, float(zoom))
+        rx = max(1.0, (S.WIDTH * 0.5 - _MARGIN_X) / zoom)
+        top = max(1.0, (S.HEIGHT * 0.5 - _MARGIN_TOP) / zoom)
+        bottom = max(1.0, (S.HEIGHT * 0.5 - _MARGIN_BOTTOM) / zoom)
+        cx = max(player.x - rx, min(player.x + rx, center.x))
+        cy = max(player.y - bottom, min(player.y + top, center.y))
+        return pygame.Vector2(cx, cy)
 
     def view_rect(self) -> pygame.Rect:
         self._clamp_center()
@@ -182,6 +202,7 @@ class ArenaCamera:
             + lead
         )
         target_zoom = self._target_zoom(player, boss, target_center, mode)
+        target_center = self._keep_player_in_view(target_center, player, target_zoom)
 
         # Exponential smoothing is frame-rate independent; the zoom rate cap
         # keeps large changes from popping while still composing by dt.

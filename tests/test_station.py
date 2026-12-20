@@ -152,6 +152,7 @@ def _weld_crack(scene: station.DayShiftScene, app) -> None:
 def test_welding_a_crack_needs_the_repair_kit(app) -> None:
     scene = station.DayShiftScene(app, 1, 5, briefing=False)
     app.scene = scene
+    scene.enemies.clear()
     kit = next(t for t in scene.tasks if t.kind == "kit")
     crack = next(t for t in scene.tasks if t.kind == "crack")
 
@@ -200,6 +201,7 @@ def test_panel_focus_cleans_dust_without_losing_the_task(app) -> None:
 def test_overheating_the_torch_costs_progress_and_recovers(app) -> None:
     scene = station.DayShiftScene(app, 1, 5, briefing=False)
     app.scene = scene
+    scene.enemies.clear()
     kit = next(t for t in scene.tasks if t.kind == "kit")
     crack = next(t for t in scene.tasks if t.kind == "crack")
     scene.player.pos.update(kit.x, kit.y)
@@ -281,6 +283,7 @@ def test_airlock_valve_holds_pressure_in_the_green_band(app) -> None:
 def test_charges_are_carried_to_turret_sockets(app) -> None:
     scene = station.DayShiftScene(app, 2, 9, briefing=False)
     app.scene = scene
+    scene.enemies.clear()
     crate = next(t for t in scene.tasks if t.kind == "crate")
     socket = next(t for t in scene.tasks if t.kind == "socket")
     scene.player.pos.update(crate.x, crate.y)
@@ -819,6 +822,7 @@ def test_focus_repair_draws_on_the_canvas(app, day, next_watch, mode) -> None:
 
     scene = station.DayShiftScene(app, day, next_watch, briefing=False)
     app.scene = scene
+    scene.enemies.clear()
     kind = {"weld": "crack" if day == 1 else "breach", "panel": "panel", "valve": "airlock"}[mode]
     task = next(t for t in scene.tasks if t.kind == kind)
     scene.player.pos.update(task.x, task.y)
@@ -948,6 +952,7 @@ def test_station_mouse_mapping_canvas_logical_viewport_and_repair(app, monkeypat
 def test_station_enemy_and_task_sparks_are_awarded_once(app) -> None:
     scene = station.DayShiftScene(app, 1, 5, briefing=False)
     app.scene = scene
+    scene.enemies.clear()
 
     dust = station.StationEnemy("dust", 100, 100, 1)
     spark = station.StationEnemy("spark", 120, 100, 1)

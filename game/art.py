@@ -259,6 +259,29 @@ def _ship_base(lean: int = 0) -> pygame.Surface:
     for rx, ry in ((13, 24), (19, 24), (14, 28), (18, 28), (12, 16), (20, 16)):
         surf.set_at((rx + pad, ry + pad), P.STEEL[5])
 
+    # -- extra HD-pixel detail pass: additional seams, vents and glints -----
+    for side in (0, 1):
+        m = (lambda pts: _mirror_x(pts)) if side else (lambda pts: pts)
+        # secondary wing panel seam + inner rivet glint
+        draw_line(P.STEEL[2], m([(13, 18)])[0], m([(9, 27)])[0])
+        draw_line(P.STEEL[5], m([(12, 15)])[0], m([(9, 20)])[0])
+        rv = m([(9, 26)])[0]
+        surf.set_at((rv[0] + pad, rv[1] + pad), P.STEEL[5])
+        # small intake glow on each wing root
+        iv = m([(13, 20)])[0]
+        surf.set_at((iv[0] + pad, iv[1] + pad), P.AMBER[5])
+    # dorsal spine highlight ticks and an extra cockpit reflection pixel
+    draw_line(P.STEEL[5], (16, 22), (16, 25))
+    surf.set_at((17 + pad, 11 + pad), P.CYAN[5])
+    surf.set_at((14 + pad, 15 + pad), P.CYAN[1])
+    # engine pod heat-sink bands
+    for side in (0, 1):
+        for yy in (24, 26):
+            sx = (11 if side == 0 else w - 13)
+            surf.fill(P.STEEL[1], (sx + pad, yy + pad, 2, 1))
+    # sensor dome glint near the nose
+    surf.set_at((16 + pad, 6 + pad), P.CYAN[4])
+
     # -- navigation lights: red to port (left), amber/green to starboard --
     surf.fill(P.RED[4], (1 + pad, 27 + pad, 2, 2))
     surf.fill(S.WHITE, (1 + pad, 27 + pad, 1, 1))
@@ -614,9 +637,27 @@ def _meteor_base(size: str, variant: int, seed_extra: int = 0) -> pygame.Surface
         rr = max(1, int(radius * rng.uniform(0.14, 0.3)))
         pos = (cx + math.cos(a) * d, cy + math.sin(a) * d)
         craters.append((pos, rr))
+    # Faceted light/dark patches give the rock a more detailed volume.
+    facet_rng = random.Random(hash((size, variant, seed_extra, "facet")) & 0xFFFFFFFF)
+    for _ in range(3):
+        a = facet_rng.uniform(0, math.tau)
+        d = facet_rng.uniform(radius * 0.18, radius * 0.52)
+        fx = cx + math.cos(a) * d
+        fy = cy + math.sin(a) * d
+        fr = max(1.5, radius * facet_rng.uniform(0.16, 0.28))
+        pts = [
+            (fx + math.cos(a + k * math.tau / 3) * fr,
+             fy + math.sin(a + k * math.tau / 3) * fr * 0.8)
+            for k in range(3)
+        ]
+        col = S.STEEL_DARK if facet_rng.random() < 0.5 else P.STEEL[3]
+        pygame.draw.polygon(surf, col, pts)
     for (px, py), rr in craters:
         pygame.draw.circle(surf, S.STEEL_DARK, (int(px), int(py)), rr)
-        pygame.draw.circle(surf, S.STEEL_DARK, (int(px), int(py)), rr, 1)
+        pygame.draw.circle(surf, (int(P.STEEL[2][0]), int(P.STEEL[2][1]), int(P.STEEL[2][2])),
+                           (int(px), int(py)), rr, 1)
+        if rr >= 2:
+            pygame.draw.circle(surf, P.STEEL[4], (int(px) - 1, int(py) - 1), 1)
     # rim light upper-left
     rim = [(cx + (px - cx) * 0.94, cy + (py - cy) * 0.94) for px, py in points]
     pygame.draw.lines(surf, S.STEEL_MID, False, rim[: max(3, len(rim) // 2)])
@@ -628,13 +669,25 @@ def _meteor_base(size: str, variant: int, seed_extra: int = 0) -> pygame.Surface
         x = int(cx + rng.uniform(-radius * 0.6, radius * 0.6))
         y = int(cy + rng.uniform(-radius * 0.6, radius * 0.6))
         surf.set_at((x, y), S.STEEL)
-    # hot fissures for a burning look
+    # hot fissures for a burning look (with a hot core pixel and cooled end)
     if variant % 2 == 0:
-        for _ in range(3):
-            x = int(cx + rng.uniform(-radius * 0.5, radius * 0.5))
-            y = int(cy + rng.uniform(-radius * 0.5, radius * 0.5))
-            pygame.draw.line(surf, S.AMBER_DIM, (x, y), (x + rng.randint(-2, 2), y + rng.randint(1, 3)))
+        for _ in range(4 if radius > 14 else 3):
+            x = int(cx + rng.uniform(-radius * 0.55, radius * 0.55))
+            y = int(cy + rng.uniform(-radius * 0.55, radius * 0.55))
+            ex, ey = x + rng.randint(-3, 3), y + rng.randint(1, 4)
+            pygame.draw.line(surf, P.AMBER[2], (x, y), (ex, ey))
+            pygame.draw.line(surf, S.AMBER_DIM, (ex, ey), (ex + rng.randint(-3, 3), ey + rng.randint(1, 3)))
             pygame.draw.circle(surf, S.AMBER, (x, y), 1)
+            if radius > 12:
+                surf.set_at((x, y), P.AMBER[6])
+    # tiny outer dust chips
+    for _ in range(2):
+        ang = rng.uniform(0, math.tau)
+        d = radius * rng.uniform(0.72, 0.9)
+        x = int(cx + math.cos(ang) * d)
+        y = int(cy + math.sin(ang) * d)
+        if 0 <= x < dim and 0 <= y < dim:
+            surf.set_at((x, y), P.STEEL[3])
     return surf
 
 
@@ -684,6 +737,13 @@ def draw_seeker(surf: pygame.Surface, x: float, y: float, t: float, flash: float
     blit_glow(surf, x, y, 8, eye, 46 + int(30 * pulse))
     pygame.draw.circle(surf, eye, (x, y), 2)
     pygame.draw.circle(surf, S.MAGENTA_DIM, (x, y), 2, 1)
+    # extra carapace detail: vents, core ring and wing-tip blinker
+    pygame.draw.line(surf, P.MAGENTA[5], (x - 2, y - 4), (x + 2, y - 4), 1)
+    pygame.draw.line(surf, P.MAGENTA[4], (x - 2, y + 4), (x + 2, y + 4), 1)
+    pygame.draw.circle(surf, P.MAGENTA[5], (x, y), 4, 1)
+    if int(t * 6) % 2 == 0:
+        surf.set_at((x - 9, y - 2 + int(wob)), S.RED)
+        surf.set_at((x + 9, y - 2 - int(wob)), S.AMBER)
     # thin targeting arc telegraphs an imminent lunge
     if warn:
         r = 10 + int((t * 14) % 4)
@@ -721,6 +781,12 @@ def draw_herald(surf: pygame.Surface, x: float, y: float, t: float, flash: float
     # brow
     pygame.draw.line(surf, S.STEEL_DARK, (x - 6, y - 3), (x - 2, y - 5))
     pygame.draw.line(surf, S.STEEL_DARK, (x + 6, y - 3), (x + 2, y - 5))
+    # additional HD-pixel detail: armour ribs, side fins and inner eye ring
+    pygame.draw.arc(surf, P.MAGENTA[5], (x - 8, y - 7, 16, 14), 0.25, 2.9, 1)
+    pygame.draw.line(surf, S.MAGENTA_DIM, (x - 7, y - 1), (x - 9, y + 2), 1)
+    pygame.draw.line(surf, S.MAGENTA_DIM, (x + 7, y - 1), (x + 9, y + 2), 1)
+    pygame.draw.circle(surf, P.AMBER[5] if not warn else S.WHITE, (x + look, y), 5, 1)
+    surf.set_at((x + look, y - 4), P.STEEL[4])
     if warn:
         r = 12 + int((t * 16) % 3)
         pygame.draw.circle(surf, S.WHITE, (x, y), r, 1)
@@ -752,6 +818,13 @@ def draw_ram(surf: pygame.Surface, x: float, y: float, t: float, windup: float =
     pygame.draw.line(surf, P.RED[5], (x + 2, y - 5), (x + 2, y + 3))
     blit_glow(surf, x, y + 1, 6, S.AMBER_HOT, 40 + int(30 * pulse))
     pygame.draw.circle(surf, S.AMBER_HOT, (x, y + 1), 2 if windup else 1)
+    # extra detail: hull chevrons, nose glint and glowing stabilisers
+    pygame.draw.line(surf, P.RED[3], (x - 4, y + 2), (x, y + 5), 1)
+    pygame.draw.line(surf, P.RED[3], (x + 4, y + 2), (x, y + 5), 1)
+    surf.set_at((x, y - 5), S.WHITE if windup <= 0 else S.AMBER_HOT)
+    if int(t * 10) % 2 == 0:
+        surf.set_at((x - 7, y - 3), S.AMBER)
+        surf.set_at((x + 7, y - 3), S.AMBER)
     if elite:
         draw_elite_overlay(surf, x, y, t, elite)
 
@@ -917,6 +990,28 @@ def _draw_harvester_base(surf: pygame.Surface, x: float, y: float, t: float, hp_
     for side in (-1, 1):
         pygame.draw.line(surf, S.STEEL, (x + side * 10, y - 13), (x + side * 14, y - 22), 1)
         pygame.draw.circle(surf, S.RED if int(t * 4) % 2 else S.RED_DIM, (x + side * 14, y - 22), 1)
+    # extra HD-pixel detail: hull seams, rivets, vents and core rings
+    pygame.draw.arc(surf, S.STEEL, (x - 26, y - 13, 52, 26), 0.35, 2.75, 1)
+    pygame.draw.arc(surf, S.STEEL_DARK, (x - 20, y - 10, 40, 20), 3.4, 5.7, 1)
+    for side in (-1, 1):
+        for i in range(3):
+            px = x + side * (16 + i * 5)
+            surf.set_at((px - 2, y - 9 + i * 6), S.STEEL)
+            surf.set_at((px + 2, y - 9 + i * 6), S.STEEL_DARK)
+        # claw joint glints
+        jx = x + side * 27
+        surf.set_at((jx, y - 1), S.AMBER if hot_phase else S.CYAN)
+    # glowing vent slits flanking the core
+    vent_col = S.RED if hot_phase else S.MAGENTA
+    for dx in (-11, 11):
+        surf.fill(vent_col, (x + dx, y - 9, 2, 1))
+        surf.fill(vent_col, (x + dx, y + 8, 2, 1))
+    pygame.draw.circle(surf, S.STEEL if not hot_phase else S.RED,
+                       (x, y), r + 4, 1)
+    # maw teeth highlights
+    for i in range(-2, 3):
+        tx = x + i * 4
+        surf.set_at((tx, y + maw_h // 2), S.STEEL)
 
 
 def draw_harvester(surf: pygame.Surface, x: float, y: float, t: float,
@@ -976,11 +1071,27 @@ def draw_shepherd(surf: pygame.Surface, x: float, y: float, t: float,
         inner_pts = [(x + (px - x) * 0.82, y + (py - y) * 0.82) for px, py in pts]
         pygame.draw.polygon(surf, S.DUSK, inner_pts)
         pygame.draw.polygon(surf, S.MAGENTA_DIM, pts, 1)
-        pygame.draw.circle(surf, S.MAGENTA if flash <= 0 else S.WHITE, (int(tipx), int(tipy)), 2)
-    # iris rings
+        # petal vein + inner highlight along the lit edge
+        pygame.draw.line(surf, S.MAGENTA_DIM, (x, y), (int(tipx), int(tipy)), 1)
+        vx = x + math.cos(ang) * length * 0.68
+        vy = y + math.sin(ang) * length * 0.68
+        pygame.draw.line(surf, P.VIOLET[4], (int(midx), int(midy)), (int(vx), int(vy)), 1)
+        pygame.draw.circle(surf, S.AMBER_HOT if phase >= 2 else S.MAGENTA,
+                           (int(tipx), int(tipy)), 2)
+        if int(t * 4 + i) % 3 == 0:
+            surf.set_at((int(midx + math.cos(perp) * w * 0.6),
+                         int(midy + math.sin(perp) * w * 0.6)), P.VIOLET[5])
+    # iris rings with radial ticks for extra mechanical detail
     for i, rr in enumerate((36, 30, 24, 18)):
         col = (S.NEBULA_C, S.DUSK, S.INK, S.MAGENTA_DIM)[i % 4]
         pygame.draw.circle(surf, col, (x, y), int(rr * pulse * scale), 2 if i < 3 else 1)
+    for i in range(12):
+        a = t * 0.45 + i * math.tau / 12
+        r0 = 33 * scale
+        r1 = 38 * scale
+        pygame.draw.line(surf, P.MAGENTA[4] if i % 2 else P.VIOLET[4],
+                         (int(x + math.cos(a) * r0), int(y + math.sin(a) * r0)),
+                         (int(x + math.cos(a) * r1), int(y + math.sin(a) * r1)), 1)
     # sclera glow
     blit_glow(surf, x, y, int(26 * scale), S.AMBER if phase >= 2 else S.MAGENTA, 60)
     # slit pupil, widening with phase
@@ -999,7 +1110,8 @@ def draw_shepherd(surf: pygame.Surface, x: float, y: float, t: float,
 
 def draw_herder(surf: pygame.Surface, x: float, y: float, t: float,
                 hp_ratio: float = 1.0, flash: float = 0.0,
-                charge: float = 0.0, phase: int | None = None) -> None:
+                charge: float = 0.0, phase: int | None = None,
+                exposed: bool = False) -> None:
     """Mini-boss of the orbital arena: an armoured herding drone (~72x58)."""
     x, y = int(round(x)), int(round(y))
     bob = math.sin(t * 1.6) * 2.0
@@ -1065,14 +1177,41 @@ def draw_herder(surf: pygame.Surface, x: float, y: float, t: float,
         for i in range(2):
             sx = x + side * (11 + i * 5)
             pygame.draw.line(surf, stripe, (sx, cy - 12), (sx - side * 4, cy + 8), 2)
-    # armour seam / top vent
+    # armour seam / top vent + extra rivets and glowing vents
     pygame.draw.line(surf, S.STEEL_DARK, (x - 12, cy - 15), (x + 12, cy - 15), 1)
     pygame.draw.line(surf, S.STEEL, (x - 8, cy + 14), (x + 8, cy + 14), 1)
+    pygame.draw.line(surf, S.STEEL_DARK, (x - 14, cy - 10), (x + 14, cy - 10), 1)
+    for rx in (-10, -5, 5, 10):
+        surf.set_at((x + rx, cy + 12), S.STEEL)
+        surf.set_at((x + rx, cy - 12), S.STEEL_MID)
+    for side in (-1, 1):
+        surf.fill(S.AMBER_DIM if not hot else P.RED[3], (x + side * 15, cy - 6, 2, 1))
+        surf.fill(S.AMBER_DIM if not hot else P.RED[3], (x + side * 15, cy - 2, 2, 1))
+    # hip servos under the horns
+    for side in (-1, 1):
+        pygame.draw.circle(surf, S.STEEL_DARK, (x + side * 20, cy + 11), 3)
+        pygame.draw.circle(surf, S.STEEL_MID, (x + side * 20, cy + 11), 1)
     # central core eye
     core_col = S.RED if hot else S.MAGENTA
     core_hi = P.RED[5] if hot else S.AMBER_HOT
-    r = 8 + int(round(1.5 * pulse))
-    blit_glow(surf, x, cy - 2, 20, core_col, 70 if hot else 54)
+    r = 8 + int(round((1.5 if not exposed else 2.6) * pulse))
+    if exposed:
+        core_col = S.CYAN
+        core_hi = S.WHITE
+        # Open armour shutters around the weak point.
+        for side in (-1, 1):
+            pygame.draw.polygon(
+                surf, S.CYAN_DIM,
+                [(x + side * (r + 3), cy - 2 - r), (x + side * (r + 10), cy - 2 - r + 3),
+                 (x + side * (r + 10), cy - 2 + r - 3), (x + side * (r + 3), cy - 2 + r)],
+            )
+            pygame.draw.polygon(
+                surf, S.WHITE,
+                [(x + side * (r + 3), cy - 2 - r), (x + side * (r + 10), cy - 2 - r + 3),
+                 (x + side * (r + 10), cy - 2 + r - 3), (x + side * (r + 3), cy - 2 + r)], 1,
+            )
+        pygame.draw.circle(surf, S.WHITE, (x, cy - 2), r + 3, 1)
+    blit_glow(surf, x, cy - 2, 20 if not exposed else 28, core_col, 70 if hot else 54)
     pygame.draw.circle(surf, S.INK, (x, cy - 2), r + 2)
     pygame.draw.circle(surf, core_col, (x, cy - 2), r)
     pygame.draw.circle(surf, core_hi, (x, cy - 2), max(3, r - 3))

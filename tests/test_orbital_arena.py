@@ -60,15 +60,19 @@ def _fire_ahead(scene: PlayScene) -> list[Bullet]:
 # ---------------------------------------------------------------------------
 
 def test_arena_constants_match_spec() -> None:
-    assert A.ARENA_W == 1280 and A.ARENA_H == 720
-    assert A.ARENA_BOUNDS == pygame.Rect(24, 24, 1232, 672)
-    assert tuple(A.ARENA_ANCHOR) == (640, 360)
-    assert tuple(A.PLAYER_SPAWN) == (640, 570)
-    assert A.ARENA_ZOOM_MIN == pytest.approx(0.72)
+    assert A.ARENA_W == 1920 and A.ARENA_H == 1080
+    assert A.ARENA_BOUNDS == pygame.Rect(32, 32, 1856, 1016)
+    assert tuple(A.ARENA_ANCHOR) == (960, 540)
+    assert tuple(A.PLAYER_SPAWN) == (960, 880)
+    assert A.SHEPHERD_BOUNDS == pygame.Rect(410, 260, 1100, 560)
+    assert A.ARENA_BOUNDS.contains(A.SHEPHERD_BOUNDS)
+    assert A.SHEPHERD_BOUNDS.width < A.ARENA_W * 0.60
+    assert A.SHEPHERD_BOUNDS.height < A.ARENA_H * 0.55
+    assert A.ARENA_ZOOM_MIN == pytest.approx(0.66)
     assert A.ARENA_ZOOM_BASE == pytest.approx(0.80)
     assert A.ARENA_ZOOM_MAX == pytest.approx(0.86)
     assert A.MAX_ARENA_ENEMY_BULLETS == 36
-    assert A.MAX_ARENA_ADDS == 4
+    assert A.MAX_ARENA_ADDS == 8
     assert A.MAX_ARENA_ROCKS == 6
     assert A.MAX_ARENA_RAYS == 2
 
@@ -638,9 +642,9 @@ def test_arena_enemy_bullet_cap_and_rock_contact(app) -> None:
 # ---------------------------------------------------------------------------
 
 def test_boss_stats_tables_match_spec() -> None:
-    assert (Harvester.max_hp, Harvester.radius, Harvester.contact_damage) == (110, 32, 26)
-    assert (Shepherd.max_hp, Shepherd.radius, Shepherd.contact_damage) == (310, 36, 30)
-    assert (Herder.max_hp, Herder.radius, Herder.contact_damage) == (80, 24, 20)
+    assert (Harvester.max_hp, Harvester.radius, Harvester.contact_damage) == (143, 32, 26)
+    assert (Shepherd.max_hp, Shepherd.radius, Shepherd.contact_damage) == (403, 36, 30)
+    assert (Herder.max_hp, Herder.radius, Herder.contact_damage) == (104, 24, 20)
     assert Herder.name == "ЗАГОНЩИК"
     assert S.BOSS_REWARDS["harvester"] == {"score": 1600, "sparks": 60, "shards": 3, "bonus": 300}
     assert S.BOSS_REWARDS["shepherd"] == {"score": 5000, "sparks": 100, "shards": 3, "bonus": 300}
@@ -651,6 +655,8 @@ def test_boss_stats_tables_match_spec() -> None:
 def test_harvester_phase_transition_clears_and_drops_once(app) -> None:
     scene = _enter(app, "harvester")
     boss = scene.boss
+    boss.guard_70_used = True
+    boss.guard_35_used = True
     scene.bullets = [Bullet(100, 100, 0, 0, friendly=False, damage=8),
                      Bullet(120, 100, 0, 0, friendly=True)]
     scene.hazards = [RayHazard(640, 360, 0, warn=0.9, active=0.3)]
@@ -762,7 +768,7 @@ def test_shepherd_ray_lance_and_rings_and_spiral_respect_limits(app) -> None:
     assert len(rays) == 1
     assert rays[0].warn == pytest.approx(0.9)
     assert rays[0].active == pytest.approx(0.3)
-    assert rays[0].width == pytest.approx(16)
+    assert rays[0].width == pytest.approx(19.2)
     assert rays[0].damage == 14
     scene.hazards.clear()
     boss.phase = 3

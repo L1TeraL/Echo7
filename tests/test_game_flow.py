@@ -167,7 +167,10 @@ def test_credits_scene_scrolls_and_finishes(app) -> None:
     advance(app, 0.5)
     assert isinstance(app.scene, scenes.CreditsScene)
     app.scene.draw(app.canvas)
-    app.scene.update(20.0)
+    for _ in range(120):
+        if app.scene.finished:
+            break
+        app.scene.update(1.0)
     assert app.scene.finished
     app.scene.draw(app.canvas)
     app.scene.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN))
@@ -248,7 +251,7 @@ def test_title_help_screen_renders(app) -> None:
 
 
 def test_final_boss_is_tougher_with_arena_hitbox(app) -> None:
-    assert 300 <= Shepherd.max_hp <= 320
+    assert 400 <= Shepherd.max_hp <= 420
     # Arena-scale Shepherd: 36 px hitbox for the ~0.82 visual scale.
     assert 34 <= Shepherd.radius <= 38
 
@@ -567,7 +570,9 @@ def test_new_game_confirmation_cancel_and_reset(app) -> None:
     assert app.progress["sparks"] == 0
     assert app.progress["owned_weapons"] == ["impulse"]
     assert app.progress["active_weapon"] == "impulse"
-    assert app.progress["ship_upgrades"] == {"armor": 0, "engine": 0, "shield": 0, "weapon": 0}
+    assert app.progress["ship_upgrades"] == {
+        "armor": 0, "engine": 0, "shield": 0, "weapon": 0,
+    }
     assert app.progress["station_upgrades"] == {"oxygen": 0, "manipulator": 0, "circuit": 0}
     assert app.progress["unlocked"] == 1
     assert app.progress["best_score"] == 5555

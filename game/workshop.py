@@ -16,6 +16,7 @@ from . import font
 from . import progression
 from . import settings as S
 from .fx import Starfield
+from .preview import WorkshopPreview
 from .scenes import Scene, chamfer_panel, panel
 
 
@@ -23,19 +24,20 @@ TAB_KEYS = ("weapons", "ship", "station")
 TAB_LABELS = ("ОРУЖИЕ", "КОРАБЛЬ", "СТАНЦИЯ")
 TRACK_FOR_TAB = {"ship": "ship", "station": "station"}
 
-PANEL_RECT = pygame.Rect(48, 20, 544, 320)
-LEFT_RECT = pygame.Rect(60, 76, 232, 212)
-RIGHT_RECT = pygame.Rect(302, 76, 278, 212)
-ROW_TOP = 79
+PANEL_RECT = pygame.Rect(14, 8, 612, 344)
+LEFT_RECT = pygame.Rect(22, 62, 190, 236)
+PREVIEW_RECT = pygame.Rect(218, 62, 188, 236)
+RIGHT_RECT = pygame.Rect(412, 62, 206, 236)
+ROW_TOP = 66
 ROW_STEP = 51
 ROW_HEIGHT = 46
 MESSAGE_TIME = 1.8
 
 TRIPLE_TEXT = {
-    "impulse": "Три пули +-11 гр. (3 выстрела).",
-    "fan": "Пять лучей: +-18, +-11 и 0 гр.",
-    "lancet": "Три пробивающих снаряда +-11 гр.",
-    "plasma": "Три сгустка +-11 гр.",
+    "impulse": "Три луча: центр и +-11 гр.",
+    "fan": "Пять лучей: 3 параллельных и 2 внешних под +-11 гр.",
+    "lancet": "Три пробивающих луча: центр и +-11 гр.",
+    "plasma": "Три сгустка: центр и +-11 гр.",
 }
 
 FAIL_MESSAGES = {"НЕ ХВАТАЕТ ИСКР", "МАКС. УРОВЕНЬ"}
@@ -78,6 +80,7 @@ class WorkshopPanel:
         self.message = ""
         self.message_t = 0.0
         self.message_color = S.AMBER
+        self.preview = WorkshopPreview()
 
     # -- state helpers -------------------------------------------------
     @property
@@ -124,6 +127,8 @@ class WorkshopPanel:
             self.message_t = max(0.0, self.message_t - dt)
             if self.message_t <= 0.0:
                 self.message = ""
+        self.preview.set_item(self.tab_key, self.current_id(), self.progress)
+        self.preview.update(dt, self.progress)
 
     def _say(self, text: str, good: bool | None = None) -> None:
         self.message = text
@@ -201,6 +206,9 @@ class WorkshopPanel:
                 return "selected"
             self._say("НЕ ХВАТАЕТ ИСКР", good=False)
             return "rejected"
+        if not progression.weapon_unlocked(self.progress, weapon_id):
+            self._say(f"ОТКРЫТО С ВАХТЫ {spec.unlock_watch}", good=False)
+            return "locked"
         if self.balance < spec.price:
             self._say("НЕ ХВАТАЕТ ИСКР", good=False)
             return "rejected"
@@ -208,6 +216,7 @@ class WorkshopPanel:
             self._persist()
             self._play("ui_big", 0.75)
             self._say("КУПЛЕНО", good=True)
+            self.preview.set_item("", "", self.progress)
             if self.on_purchase:
                 self.on_purchase("weapon", weapon_id)
             return "bought"
@@ -234,6 +243,7 @@ class WorkshopPanel:
             self._persist()
             self._play("ui_big", 0.75)
             self._say("КУПЛЕНО", good=True)
+            self.preview.set_item("", "", self.progress)
             if self.on_purchase:
                 self.on_purchase(track, upgrade_id)
             return "bought"
@@ -252,17 +262,17 @@ class WorkshopPanel:
 
     def _draw_header(self, surf) -> None:
         r = PANEL_RECT
-        font.draw(surf, "МАСТЕРСКАЯ", r.centerx, r.y + 8, S.AMBER, 2, "center", shadow=S.INK)
-        font.draw(surf, f"ИСКРЫ: {self.balance}", r.right - 16, r.y + 12,
+        font.draw(surf, "МАСТЕРСКАЯ", r.centerx, r.y + 7, S.AMBER, 2, "center", shadow=S.INK)
+        font.draw(surf, f"ИСКРЫ: {self.balance}", r.right - 18, r.y + 12,
                   S.WHITE, 1, "right", shadow=S.INK)
-        pygame.draw.line(surf, S.CYAN_DARK, (r.x + 14, r.y + 26), (r.right - 14, r.y + 26), 1)
+        pygame.draw.line(surf, S.CYAN_DARK, (r.x + 14, r.y + 27), (r.right - 14, r.y + 27), 1)
 
     def _draw_tabs(self, surf) -> None:
         x0 = PANEL_RECT.x + 12
         width = PANEL_RECT.width - 24
         gap = 6
         tab_w = (width - gap * 2) // 3
-        y = 51
+        y = 39
         h = 17
         for i, label in enumerate(TAB_LABELS):
             bx = x0 + i * (tab_w + gap)
@@ -288,6 +298,8 @@ class WorkshopPanel:
             status, col = "АКТИВНО", S.HUD_GREEN
         elif weapon_id in owned:
             status, col = "КУПЛЕНО", S.CYAN
+        elif not progression.weapon_unlocked(self.progress, weapon_id):
+            status, col = f"С ВАХТЫ {spec.unlock_watch}", S.HUD_MUTED
         else:
             status, col = f"{spec.price} ИСКР", S.AMBER if affordable else S.HUD_MUTED
         font.draw(surf, status, right, rect.y + 5, col, 1, "right", shadow=S.INK)
@@ -325,9 +337,14 @@ class WorkshopPanel:
         left = LEFT_RECT
         panel(surf, left, 170, S.CYAN_DARK)
         rows = self.row_ids()
+        count = max(1, len(rows))
+        top = left.y + 4
+        area_h = left.height - 8
+        step = area_h / count
+        row_h = min(46, max(30, int(step) - 3))
         for i, item_id in enumerate(rows):
-            rect = pygame.Rect(left.x + 5, ROW_TOP + i * ROW_STEP,
-                               left.width - 10, ROW_HEIGHT)
+            ry = top + int(round(i * step))
+            rect = pygame.Rect(left.x + 5, ry, left.width - 10, row_h)
             selected = i == self.row_index
             pygame.draw.rect(surf, S.CYAN_DARK if selected else S.VOID, rect)
             pygame.draw.rect(surf, S.CYAN_DIM if selected else S.DEEP, rect, 1)
@@ -336,7 +353,8 @@ class WorkshopPanel:
             if self.tab_key == "weapons":
                 spec = progression.WEAPONS[item_id]
                 self._draw_weapon_row(surf, rect, item_id, selected,
-                                      self.balance >= spec.price)
+                                      self.balance >= spec.price and
+                                      progression.weapon_unlocked(self.progress, item_id))
             else:
                 track = TRACK_FOR_TAB[self.tab_key]
                 self._draw_upgrade_row(surf, rect, track, item_id, selected)
@@ -370,9 +388,11 @@ class WorkshopPanel:
             para(f"ПРОБИТИЕ: {spec.pierce + 1} ЦЕЛИ", S.WHITE)
         if spec.splash_radius > 0:
             para(f"ВЗРЫВ: R{spec.splash_radius}, ЖИЗНЬ {_fmt_cd(spec.life)}с", S.WHITE)
+        if not progression.weapon_unlocked(self.progress, weapon_id):
+            para(f"ОТКРЫВАЕТСЯ С ВАХТЫ {spec.unlock_watch}", S.HUD_MUTED)
         para("ОСОБЕННОСТЬ:", S.AMBER, gap=2)
         para(spec.feature, S.STEEL)
-        para("ТРОЙНОЙ ПИКАП:", S.AMBER, gap=2)
+        para("ВРЕМЕННЫЙ ТРОЙНОЙ ВЫСТРЕЛ:", S.AMBER, gap=2)
         para(TRIPLE_TEXT.get(weapon_id, ""), S.STEEL)
 
     def _draw_upgrade_detail(self, surf, x: int, y: int, max_w: int, bottom: int,
@@ -419,6 +439,14 @@ class WorkshopPanel:
             self._draw_upgrade_detail(surf, x, y, max_w, bottom,
                                       TRACK_FOR_TAB[self.tab_key], item_id)
 
+    def _draw_preview(self, surf) -> None:
+        pr = PREVIEW_RECT
+        panel(surf, pr, 170, S.CYAN_DARK)
+        font.draw(surf, "ПРЕДПРОСМОТР", pr.centerx, pr.y + 8, S.CYAN, 1,
+                  "center", shadow=S.INK)
+        self.preview.set_item(self.tab_key, self.current_id(), self.progress)
+        self.preview.draw(surf, pr, self.progress)
+
     def draw(self, surf) -> None:
         shade = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
         shade.fill((*S.VOID, 188))
@@ -427,19 +455,21 @@ class WorkshopPanel:
         self._draw_header(surf)
         self._draw_tabs(surf)
         self._draw_left(surf)
+        self._draw_preview(surf)
         self._draw_right(surf)
-        pygame.draw.line(surf, S.CYAN_DARK, (PANEL_RECT.x + 14, 293),
-                         (PANEL_RECT.right - 14, 293), 1)
+        footer_y = PANEL_RECT.bottom - 41
+        pygame.draw.line(surf, S.CYAN_DARK, (PANEL_RECT.x + 14, footer_y),
+                         (PANEL_RECT.right - 14, footer_y), 1)
         if self.message and self.message_t > 0.0:
             # Fade only the final blink, keeping the message readable for most
             # of its 1.8 s lifetime.
             col = self.message_color
             if self.message_t < 0.25 and int(self.message_t * 20) % 2 == 0:
                 col = S.HUD_MUTED
-            font.draw(surf, self.message, PANEL_RECT.centerx, 299, col, 1,
+            font.draw(surf, self.message, PANEL_RECT.centerx, footer_y + 6, col, 1,
                       "center", shadow=S.INK)
         hint = "←→ ВКЛАДКИ   ↑↓ ВЫБОР   ENTER ДЕЙСТВИЕ   ESC/B ЗАКРЫТЬ"
-        font.draw(surf, hint, PANEL_RECT.centerx, 314, S.HUD_MUTED, 1, "center")
+        font.draw(surf, hint, PANEL_RECT.centerx, footer_y + 22, S.HUD_MUTED, 1, "center")
 
 
 # ---------------------------------------------------------------------------

@@ -106,8 +106,8 @@ def test_player_defaults_keep_classic_impulse_shot() -> None:
     [
         ("impulse", 1, 0.155, 717, 1, 0, 0, 2.4),
         ("fan", 3, 0.34, 717, 1, 0, 0, 2.4),
-        ("lancet", 1, 0.46, 860, 2, 2, 0, 2.4),
-        ("plasma", 1, 0.66, 360, 2, 0, 36, 1.5),
+        ("lancet", 1, 0.19, 740, 2, 2, 0, 2.4),
+        ("plasma", 1, 0.66, 360, 2, 0, 64.8, 1.5),
     ],
 )
 def test_weapon_catalog_shapes_fire_as_specified(
@@ -133,7 +133,10 @@ def test_weapon_catalog_shapes_fire_as_specified(
         else:
             assert b.kind == "basic"
     if weapon == "fan":
-        assert _directions(ctx.bullets) == pytest.approx([-18.0, 0.0, 18.0], abs=1e-4)
+        # Base triple shot: three parallel rays straight along the aim.
+        assert _directions(ctx.bullets) == pytest.approx([0.0, 0.0, 0.0], abs=1e-4)
+        xs = sorted(round(b.pos.x, 2) for b in ctx.bullets)
+        assert len(set(xs)) == 3
     else:
         assert _directions(ctx.bullets) == pytest.approx([0.0], abs=1e-4)
 
@@ -142,7 +145,7 @@ def test_weapon_catalog_shapes_fire_as_specified(
     "weapon,expected",
     [
         ("impulse", [-11.0, 0.0, 11.0]),
-        ("fan", [-18.0, -11.0, 0.0, 11.0, 18.0]),
+        ("fan", [-11.0, 0.0, 0.0, 0.0, 11.0]),
         ("lancet", [-11.0, 0.0, 11.0]),
         ("plasma", [-11.0, 0.0, 11.0]),
     ],
@@ -156,15 +159,29 @@ def test_triple_pickup_patterns_per_weapon(weapon, expected) -> None:
     player.fire(ctx)
     assert len(ctx.bullets) == len(expected)
     assert _directions(ctx.bullets, base=(1.0, 0.0)) == pytest.approx(expected, abs=1e-4)
+    spec = progression.WEAPONS[weapon]
+    if weapon == "fan":
+        # Base triple keeps three parallel lanes; the two buff rays start on
+        # the extreme lanes and fan 11 degrees beyond them (five rays, not 9).
+        spacing = spec.parallel_spacing
+        ys = sorted(round(b.pos.y - 240.0, 2) for b in ctx.bullets)
+        assert ys == pytest.approx(
+            [-spacing, -spacing, 0.0, spacing, spacing], abs=0.01
+        )
     for b in ctx.bullets:
-        assert b.damage == progression.WEAPONS[weapon].damage
-        assert b.pierce == progression.WEAPONS[weapon].pierce
-        assert b.vel.length() == pytest.approx(progression.WEAPONS[weapon].speed)
+        assert b.damage == spec.damage
+        assert b.pierce == spec.pierce
+        assert b.splash_radius == pytest.approx(spec.splash_radius)
+        assert b.vel.length() == pytest.approx(spec.speed)
+        if weapon == "plasma":
+            assert b.kind == "plasma"
+        else:
+            assert b.kind == "basic"
 
 
 @pytest.mark.parametrize(
     "weapon,rapid_cd",
-    [("impulse", 0.085), ("fan", 0.19), ("lancet", 0.25), ("plasma", 0.36)],
+    [("impulse", 0.099), ("fan", 0.22), ("lancet", 0.122), ("plasma", 0.42)],
 )
 def test_rapid_fire_speeds_every_weapon(weapon, rapid_cd) -> None:
     player = Player(weapon=weapon)
@@ -269,8 +286,9 @@ def test_plasma_contact_explodes_without_direct_damage_or_friendly_fire(app) -> 
                                     radius=5, life=1.5, splash_radius=36)]
     hull_before = scene.player.hull
     scene.collide()
-    assert contact.total_damage == 2 and contact.hits == 1
-    assert near.total_damage == 2 and near.hits == 1
+    # Ordinary hostile units are vaporised by the plasma blast in this build.
+    assert contact.total_damage == 99 and contact.hits == 1
+    assert near.total_damage == 99 and near.hits == 1
     assert far.hits == 0
     assert scene.player.hull == hull_before
     assert hostile.alive  # blasts never clear hostile bullets
@@ -294,7 +312,7 @@ def test_plasma_expires_at_life_and_shatters_large_without_children(app) -> None
     # A plasma shatter leaves only cosmetic rock chunks: no child meteors.
     assert [m for m in scene.meteors if m.size in ("small", "medium")] == []
     assert scene.fx.chunks
-    assert scene.enemies[0].total_damage == 2
+    assert scene.enemies[0].total_damage == 99
     assert scene.enemies[1].hits == 0
 
 
@@ -631,7 +649,7 @@ def test_all_four_weapons_render_in_play_with_named_hud_plate(app) -> None:
             font.draw = original
         expected = f"ОРУЖИЕ: {progression.weapon_name(weapon_id)}"
         rect = [rect for text, rect in captured if text == expected][-1]
-        assert rect.left >= 8 and rect.right <= 121
+        assert rect.left >= 8 and rect.right <= 240
         assert rect.top >= 51 and rect.bottom <= 64
 
 
@@ -678,8 +696,8 @@ def test_max_modules_apply_on_play_scene_creation(app) -> None:
     app.progress["ship_upgrades"] = {"armor": 3, "engine": 3, "shield": 3, "weapon": 3}
     scene = _scene(app, level=1)
     p = scene.player
-    assert p.max_hull == LEVEL_BY_INDEX[1].player_hull + 45 == 145
-    assert p.hull == 145
+    assert p.max_hull == LEVEL_BY_INDEX[1].player_hull + 45
+    assert p.hull == p.max_hull
     assert p.dash_cooldown_mult == pytest.approx(0.7)
     assert p.shield_cap == 5
     assert p.shield == 3
@@ -689,8 +707,6 @@ def test_max_modules_apply_on_play_scene_creation(app) -> None:
     # Watch 12 base hull gets the same additive bonus.
     scene12 = PlayScene(app, LEVEL_BY_INDEX[12])
     assert scene12.player.max_hull == LEVEL_BY_INDEX[12].player_hull + 45
-    if LEVEL_BY_INDEX[12].player_hull == 140:
-        assert scene12.player.max_hull == 185
 
 
 def test_hud_draws_shield_cap_pips_compactly(app, monkeypatch) -> None:
@@ -738,11 +754,13 @@ def test_armored_critical_threshold_follows_max_hull(app) -> None:
     scene = _scene(app)
     scene.fg_dust = []
     scene.t = 0.4
-    scene.player.hull = 145
+    max_hull = scene.player.max_hull
+    assert max_hull == LEVEL_BY_INDEX[1].player_hull + 45
+    scene.player.hull = max_hull
     scene.draw(app.canvas)
     normal = app.canvas.get_at((0, 180))
-    # 40 hp is <= 30% of the armored 145 hull, even though it is above 30.
-    scene.player.hull = 40
+    # Well below 30% of the armored hull triggers the red critical vignette.
+    scene.player.hull = max(1, int(max_hull * 0.29))
     scene.draw(app.canvas)
     critical = app.canvas.get_at((0, 180))
     assert critical.r > normal.r

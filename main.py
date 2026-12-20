@@ -2,8 +2,6 @@
 
 Run:
     python main.py
-    python main.py --scale 4
-    python main.py --fullscreen
 """
 from __future__ import annotations
 

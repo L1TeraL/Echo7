@@ -33,12 +33,12 @@ class Ctx:
 def test_player_hit_shield_and_invulnerability() -> None:
     player = Player()
     assert player.hit(20) is True
-    assert player.hull == 80
+    assert player.hull == S.PLAYER_HULL - 20
     assert player.hit(20) is False  # still invulnerable
     player.invuln = 0.0
     player.shield = 1
     assert player.hit(20) is False
-    assert player.hull == 80
+    assert player.hull == S.PLAYER_HULL - 20
     assert player.shield == 0
 
 

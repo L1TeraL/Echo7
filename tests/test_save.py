@@ -124,7 +124,9 @@ def test_v3_save_migrates_to_default_workshop_profile(tmp_path) -> None:
     assert data["sparks"] == 0
     assert data["owned_weapons"] == ["impulse"]
     assert data["active_weapon"] == "impulse"
-    assert data["ship_upgrades"] == {"armor": 0, "engine": 0, "shield": 0, "weapon": 0}
+    assert data["ship_upgrades"] == {
+        "armor": 0, "engine": 0, "shield": 0, "weapon": 0,
+    }
     assert data["station_upgrades"] == {"oxygen": 0, "manipulator": 0, "circuit": 0}
 
 
@@ -146,7 +148,9 @@ def test_workshop_fields_are_sanitized_on_load(tmp_path) -> None:
     assert data["sparks"] == 0
     assert data["owned_weapons"] == ["impulse", "fan"]
     assert data["active_weapon"] == "impulse"
-    assert data["ship_upgrades"] == {"armor": 0, "engine": 0, "shield": 0, "weapon": 3}
+    assert data["ship_upgrades"] == {
+        "armor": 0, "engine": 0, "shield": 0, "weapon": 3,
+    }
     assert data["station_upgrades"] == {"oxygen": 2, "manipulator": 0, "circuit": 0}
 
     path.write_text(json.dumps({
@@ -160,5 +164,7 @@ def test_workshop_fields_are_sanitized_on_load(tmp_path) -> None:
     assert data["sparks"] == 0
     assert data["owned_weapons"] == ["impulse"]
     assert data["active_weapon"] == "impulse"
-    assert data["ship_upgrades"] == {"armor": 0, "engine": 0, "shield": 0, "weapon": 0}
+    assert data["ship_upgrades"] == {
+        "armor": 0, "engine": 0, "shield": 0, "weapon": 0,
+    }
     assert data["station_upgrades"] == {"oxygen": 0, "manipulator": 0, "circuit": 0}

@@ -9,6 +9,7 @@ import pygame
 from . import arena as A
 from . import arena_art as AA
 from . import art
+from . import palette as P
 from . import progression
 from . import settings as S
 from .fx import Ring
@@ -99,6 +100,14 @@ class Bullet:
             if pulse > 0.35:
                 surf.fill(S.CYAN, (x - ring_r - 1, y, 2, 1))
                 surf.fill(S.CYAN, (x + ring_r, y, 2, 1))
+                surf.fill(S.CYAN_DIM, (x, y - ring_r - 1, 1, 2))
+                surf.fill(S.CYAN_DIM, (x, y + ring_r, 1, 2))
+            # two orbiting energy motes around the plasma core
+            for k in range(2):
+                ma = self.life * 9.0 + k * math.pi
+                mx = x + int(round(math.cos(ma) * (ring_r + 1)))
+                my = y + int(round(math.sin(ma) * (ring_r + 1)))
+                surf.set_at((mx, my), P.CYAN[5] if k == 0 else S.WHITE)
         elif self.friendly:
             # The tail trails along -vel so diagonal and downward shots read
             # correctly; straight-up bullets keep the familiar vertical look.
@@ -350,6 +359,50 @@ class Player:
         if keys.get("fire") and self.fire_t <= 0:
             self.fire(ctx)
 
+    def shot_pattern(self, spec: progression.WeaponSpec | None = None) -> list[tuple[float, float]]:
+        """Return ``(angle_offset_deg, lateral_offset_px)`` pairs for one shot.
+
+        * Base impulse/lancet/plasma: one straight shot.
+        * Base triple shot: three parallel rays straight along the aim.
+        * Temporary triple pickup (all weapons, same 11° rule):
+          - single central shot -> centre + two extra rays at -11° and +11°;
+          - base triple shot -> the three original parallel rays plus one
+            outer ray 11° beyond each extreme ray (exactly five rays total),
+            keeping each ray's own reduced base damage/stats;
+          - any other multi-pellet pattern -> its own rays plus two outer rays
+            11° beyond its extreme angles.
+        """
+        if spec is None:
+            spec = progression.weapon_spec(self.weapon)
+        pellets = max(1, int(spec.pellets))
+        spacing = float(spec.parallel_spacing or 0.0)
+        if pellets > 1 and spacing > 0.0:
+            half = (pellets - 1) / 2.0
+            base = [(0.0, (i - half) * spacing) for i in range(pellets)]
+            if self.triple_t > 0.0:
+                angle = float(progression.TRIPLE_BUFF_ANGLE_DEG)
+                extra_left = (-angle, base[0][1])
+                extra_right = (angle, base[-1][1])
+                return [extra_left] + base + [extra_right]
+            return base
+        if pellets > 1:
+            spread = float(spec.spread)
+            if pellets == 2:
+                base = [(-spread, 0.0), (spread, 0.0)]
+            else:
+                base = [(spread * (2.0 * i / (pellets - 1) - 1.0), 0.0)
+                        for i in range(pellets)]
+            if self.triple_t > 0.0:
+                angle = float(progression.TRIPLE_BUFF_ANGLE_DEG)
+                lo = min(a for a, _ in base)
+                hi = max(a for a, _ in base)
+                return [(lo - angle, 0.0)] + base + [(hi + angle, 0.0)]
+            return base
+        if self.triple_t > 0.0:
+            angle = float(progression.TRIPLE_BUFF_ANGLE_DEG)
+            return [(-angle, 0.0), (0.0, 0.0), (angle, 0.0)]
+        return [(0.0, 0.0)]
+
     def fire(self, ctx) -> None:
         spec = progression.weapon_spec(self.weapon)
         base_cd = spec.rapid_cd if self.rapid_t > 0 else spec.cooldown
@@ -363,22 +416,24 @@ class Player:
         else:
             x, y = self.pos.x + aim.x * 9, self.pos.y + aim.y * 9
         ctx.fx.muzzle(x, y, S.CYAN, aim.x, aim.y)
-        if self.triple_t > 0:
-            if spec.pellets > 1:
-                angles = (-spec.spread, -11, 0, 11, spec.spread)
-            else:
-                angles = (-11, 0, 11)
-        elif spec.pellets > 1:
-            angles = (-spec.spread, 0, spec.spread)
-        else:
-            angles = (0,)
+        shots = self.shot_pattern(spec)
         speed = spec.speed * self.bullet_speed_mult
-        for angle in angles:
-            d = aim if angle == 0 else aim.rotate(angle)
+        for angle, lateral in shots:
+            d = aim if abs(angle) < 1e-9 else aim.rotate(angle)
+            # Parallel lanes of the base triple-shot leave from laterally
+            # shifted muzzles so the three rays never overlap at the start.
+            # The shift is measured perpendicular to the aim (not to the
+            # individual ray), so buffed outer rays start exactly on the
+            # extreme lanes and fan 11 degrees further out from there.
+            if lateral:
+                sx = x - aim.y * lateral
+                sy = y + aim.x * lateral
+            else:
+                sx, sy = x, y
             if spec.id == "plasma":
                 ctx.bullets.append(
                     Bullet(
-                        x, y, d.x * speed, d.y * speed,
+                        sx, sy, d.x * speed, d.y * speed,
                         damage=spec.damage, radius=5, life=spec.life,
                         kind="plasma", splash_radius=spec.splash_radius,
                     )
@@ -386,7 +441,7 @@ class Player:
             else:
                 ctx.bullets.append(
                     Bullet(
-                        x, y, d.x * speed, d.y * speed,
+                        sx, sy, d.x * speed, d.y * speed,
                         damage=spec.damage, pierce=spec.pierce,
                         radius=spec.radius,
                     )
@@ -872,10 +927,19 @@ def _dim_color(color, factor: float):
     )
 
 
-def _clamp_actor_pos(pos: pygame.Vector2, margin: float = 12.0) -> None:
-    b = A.ARENA_BOUNDS
+def _clamp_actor_pos(pos: pygame.Vector2, margin: float = 12.0,
+                     bounds: pygame.Rect | None = None) -> None:
+    b = A.ARENA_BOUNDS if bounds is None else bounds
     pos.x = max(b.left + margin, min(b.right - margin, pos.x))
     pos.y = max(b.top + margin, min(b.bottom - margin, pos.y))
+
+
+def _shepherd_center_bounds() -> pygame.Rect:
+    """Area where the Shepherd's orbit centre may sit (body stays in zone)."""
+    b = A.SHEPHERD_BOUNDS
+    margin_x = int(92.0 + 40.0)          # max orbit radius + body radius
+    margin_y = int(92.0 * 0.78 + 40.0)
+    return b.inflate(-2 * margin_x, -2 * margin_y)
 
 
 def _ring_angles(count: int, offset: float, gaps: int = 2,
@@ -947,6 +1011,8 @@ class _ArenaBoss:
     shift_time = 0.7
     guard_time = 5.0
     boss_scale = 1.0
+    visible = True
+    targetable = True
 
     def _setup(self) -> None:
         self.pos = pygame.Vector2(A.ARENA_ANCHOR)
@@ -1044,8 +1110,34 @@ class _ArenaBoss:
             return True
         return False
 
-    def damage(self, amount: int, ctx) -> None:
+    def _hit_blocked(self, hit_pos, ctx=None) -> bool:
+        """Hook for subclasses with directional shields/vulnerable points."""
+        return False
+
+    def _on_blocked_hit(self, ctx, hit_pos) -> None:
+        """Readable feedback when a protective mechanism absorbs a hit."""
+        fx = getattr(ctx, "fx", None)
+        if fx is None:
+            return
+        if hit_pos is not None:
+            hx, hy = float(hit_pos[0]), float(hit_pos[1])
+        else:
+            hx, hy = self.pos.x, self.pos.y
+        if hasattr(fx, "spark"):
+            fx.spark(hx, hy, S.CYAN, 4, 90, 0.18, 1)
+            fx.spark(hx, hy, S.STEEL, 2, 60, 0.14, 1)
+        if hasattr(fx, "rings"):
+            fx.rings.append(Ring(hx, hy, 12, 0.16, S.CYAN, 1))
+        if hasattr(ctx, "sfx"):
+            ctx.sfx("hit", 0.4)
+
+    def damage(self, amount: int, ctx, hit_pos=None) -> None:
         if not self.alive or self.entering or self.invuln_t > 0.0:
+            return
+        if not getattr(self, "targetable", True):
+            return
+        if hit_pos is not None and self._hit_blocked(hit_pos, ctx):
+            self._on_blocked_hit(ctx, hit_pos)
             return
         self.hp -= amount
         self.flash = 0.07
@@ -1127,15 +1219,30 @@ class Harvester(_ArenaBoss):
         self._setup()
         self.warning = 1.2
         self.ring_offset = random.uniform(0.0, math.tau)
+        # Long arena-crossing sweep: telegraphed lane, fast pass through a
+        # large part of the arena, then a short exposed-core recovery.
+        self.move_state = "idle"          # idle | sweep_warn | sweep | sweep_recover
+        self.sweep_dir = pygame.Vector2(1.0, 0.0)
+        self.sweep_start = pygame.Vector2(A.ARENA_ANCHOR)
+        self.sweep_end = pygame.Vector2(A.ARENA_ANCHOR)
+        self.sweep_warn_t = 0.0
+        self.sweep_warn_duration = 1.05
+        self.sweep_t = 0.0
+        self.sweep_duration = 0.8
+        self.sweep_recover_t = 0.0
+        self.sweep_recover_duration = 0.62
+        self.sweep_speed = 600.0
+        self.sweep_offset = pygame.Vector2()
+        self.sweep_count = 0
 
     def phase_for(self, ratio: float) -> int:
         return 2 if ratio <= 0.5 else 1
 
     def _cycle(self):
         if self.phase == 2:
-            return ("seed_fan", "aimed_fan", "ring", "summon",
+            return ("seed_fan", "sweep", "aimed_fan", "summon", "ring",
                     "seed_fan", "ring", "aimed_fan")
-        return ("seed_fan", "aimed_fan", "ring", "summon",
+        return ("seed_fan", "sweep", "aimed_fan", "summon", "ring",
                 "seed_fan", "ring")
 
     def update(self, dt: float, ctx) -> None:
@@ -1153,6 +1260,10 @@ class Harvester(_ArenaBoss):
         self._move(dt, ctx)
         if self._grace_active(ctx):
             return
+        if self.move_state != "idle":
+            # Attack timers pause while the long sweep telegraph / pass /
+            # exposed-core recovery plays out.
+            return
         if self._tick_telegraph(dt, ctx):
             return
         if self.attack_t > 0.0:
@@ -1160,22 +1271,166 @@ class Harvester(_ArenaBoss):
         if self.attack_t <= 0.0:
             self._choose_attack(ctx)
 
+    @property
+    def weak_point_open(self) -> bool:
+        return self.move_state == "sweep_recover"
+
+    def _sweep_target(self, ctx) -> tuple[pygame.Vector2, pygame.Vector2, float]:
+        """Pick a start/end pair spanning a large part of the arena.
+
+        The lane aims through the player's current side where possible so the
+        player has to read the telegraph and step off the predicted corridor,
+        then clamps the endpoint to the inner arena bounds.
+        """
+        inner = A.ARENA_BOUNDS.inflate(-90, -90)
+        start = pygame.Vector2(self.pos)
+        start.x = max(inner.left, min(inner.right, start.x))
+        start.y = max(inner.top, min(inner.bottom, start.y))
+        to_player = ctx.player.pos - start
+        if to_player.length_squared() < 90.0 ** 2:
+            # Player is hugging the boss: sweep across the arena centre.
+            to_player = pygame.Vector2(A.ARENA_ANCHOR) - start
+        if to_player.length_squared() < 1.0:
+            to_player = pygame.Vector2(1.0, 0.0)
+        direction = to_player.normalize()
+        # Try the direct lane first, then mirrored/perp lanes if it is short.
+        candidates = [direction, pygame.Vector2(-direction.x, direction.y),
+                      pygame.Vector2(direction.x, -direction.y),
+                      pygame.Vector2(-direction.y, direction.x)]
+        best = None
+        for cand in candidates:
+            if cand.length_squared() < 1e-6:
+                continue
+            cand = cand.normalize()
+            tx = float("inf")
+            if cand.x > 1e-6:
+                tx = (inner.right - start.x) / cand.x
+            elif cand.x < -1e-6:
+                tx = (inner.left - start.x) / cand.x
+            ty = float("inf")
+            if cand.y > 1e-6:
+                ty = (inner.bottom - start.y) / cand.y
+            elif cand.y < -1e-6:
+                ty = (inner.top - start.y) / cand.y
+            travel = max(0.0, min(tx, ty))
+            end = start + cand * travel
+            if best is None or travel > best[2]:
+                best = (cand, end, travel)
+        if best is None:
+            return start, start, 0.0
+        cand, end, travel = best
+        if travel < 360.0:
+            # Fallback: go through the arena centre to guarantee a long move.
+            cand = (pygame.Vector2(A.ARENA_ANCHOR) - start)
+            if cand.length_squared() < 1.0:
+                cand = pygame.Vector2(1.0, 0.0)
+            cand = cand.normalize()
+            end = start + cand * 520.0
+            end.x = max(inner.left, min(inner.right, end.x))
+            end.y = max(inner.top, min(inner.bottom, end.y))
+            travel = (end - start).length()
+        return start, end, travel
+
+    def _start_sweep_warn(self, ctx) -> None:
+        start, end, travel = self._sweep_target(ctx)
+        if travel < 24.0:
+            # Degenerate position: nudge horizontally.
+            end = start + pygame.Vector2(420.0, 0.0)
+            end.x = min(A.ARENA_BOUNDS.right - 90, end.x)
+            travel = (end - start).length()
+        self.sweep_start = start
+        self.sweep_end = end
+        self.sweep_dir = (end - start).normalize() if travel > 1e-6 else pygame.Vector2(1.0, 0.0)
+        self.sweep_warn_duration = 0.90 if self.phase == 2 else 1.08
+        self.sweep_warn_t = self.sweep_warn_duration
+        self.sweep_speed = 690.0 if self.phase == 2 else 600.0
+        self.sweep_duration = max(0.45, travel / self.sweep_speed)
+        self.sweep_t = 0.0
+        self.sweep_recover_duration = 0.55 if self.phase == 2 else 0.68
+        self.move_state = "sweep_warn"
+        self.telegraph_kind = None
+        self.telegraph_t = 0.0
+        # Hold position for the readable telegraph.
+        self.pos.update(start)
+        self.sweep_count += 1
+        ctx.sfx("warning")
+
     def _move(self, dt: float, ctx) -> None:
         target_amp = 1.18 if self.phase == 2 else 1.0
         target_rate = 1.18 if self.phase == 2 else 1.0
         k = min(1.0, dt * 3.0)
+        if self.move_state == "sweep_warn":
+            self.pos.update(self.sweep_start)
+            self.sweep_warn_t -= dt
+            pulse = 0.5 + 0.5 * math.sin(self.t * 18.0)
+            ctx.fx.trail(self.pos.x + random.uniform(-16, 16),
+                         self.pos.y + random.uniform(-12, 12),
+                         S.AMBER, 1, 2, 0.22)
+            if self.sweep_warn_t <= 0.0:
+                self.move_state = "sweep"
+                self.sweep_t = 0.0
+                ctx.sfx("dash")
+            return
+        if self.move_state == "sweep":
+            self.sweep_t += dt
+            u = max(0.0, min(1.0, self.sweep_t / max(0.05, self.sweep_duration)))
+            # Accelerate out of the telegraph and brake into the endpoint.
+            ease = u * u * (3.0 - 2.0 * u)
+            self.pos.x = self.sweep_start.x + (self.sweep_end.x - self.sweep_start.x) * ease
+            self.pos.y = self.sweep_start.y + (self.sweep_end.y - self.sweep_start.y) * ease
+            _clamp_actor_pos(self.pos, self.radius * 0.6)
+            ctx.fx.trail(self.pos.x - self.sweep_dir.x * 18.0,
+                         self.pos.y - self.sweep_dir.y * 18.0,
+                         S.AMBER, 2, 4, 0.24)
+            ctx.fx.trail(self.pos.x - self.sweep_dir.x * 28.0,
+                         self.pos.y - self.sweep_dir.y * 28.0,
+                         S.STEEL_DARK, 1, 3, 0.18)
+            if u >= 1.0:
+                self.move_state = "sweep_recover"
+                self.sweep_recover_t = self.sweep_recover_duration
+                ctx.fx.rings.append(Ring(self.pos.x, self.pos.y, 44, 0.35, S.AMBER, 2))
+                ctx.fx.shake.add(0.12)
+            return
+        if self.move_state == "sweep_recover":
+            self.pos.update(self.sweep_end)
+            self.sweep_recover_t -= dt
+            if self.sweep_recover_t <= 0.0:
+                self.move_state = "idle"
+                # Smoothly slide back onto the orbital path from the new spot.
+                base = self._orbit_pos()
+                self.sweep_offset.x = self.pos.x - base.x
+                self.sweep_offset.y = self.pos.y - base.y
+                self.attack_t = 0.35
+            return
+        # Idle orbital drift.
         self.amp_scale += (target_amp - self.amp_scale) * k
         self.rate_scale += (target_rate - self.rate_scale) * k
-        anchor = A.ARENA_ANCHOR
-        self.pos.x = anchor[0] + math.sin(self.t * 0.55 * self.rate_scale) * 120.0 * self.amp_scale
-        self.pos.y = anchor[1] + math.sin(self.t * 0.9 * self.rate_scale) * 38.0 * self.amp_scale
+        if self.sweep_offset.length_squared() > 0.01:
+            self.sweep_offset *= max(0.0, 1.0 - dt * 1.5)
+            if self.sweep_offset.length_squared() < 0.04:
+                self.sweep_offset.update(0.0, 0.0)
+        base = self._orbit_pos()
+        self.pos.x = base.x + self.sweep_offset.x
+        self.pos.y = base.y + self.sweep_offset.y
         _clamp_actor_pos(self.pos, self.radius * 0.6)
+        self.sweep_offset.x = self.pos.x - base.x
+        self.sweep_offset.y = self.pos.y - base.y
+
+    def _orbit_pos(self) -> pygame.Vector2:
+        anchor = A.ARENA_ANCHOR
+        return pygame.Vector2(
+            anchor[0] + math.sin(self.t * 0.55 * self.rate_scale) * 120.0 * self.amp_scale,
+            anchor[1] + math.sin(self.t * 0.9 * self.rate_scale) * 38.0 * self.amp_scale,
+        )
 
     def _choose_attack(self, ctx) -> None:
         cycle = self._cycle()
         kind = cycle[self.pattern % len(cycle)]
         self.pattern += 1
         cooldown = 1.65 if self.phase == 2 else 2.2
+        if kind == "sweep":
+            self._start_sweep_warn(ctx)
+            return
         duration = {
             "seed_fan": 0.5, "aimed_fan": 0.4,
             "ring": 0.5, "summon": 0.45,
@@ -1185,6 +1440,9 @@ class Harvester(_ArenaBoss):
         self._begin_telegraph(kind, duration, cooldown, data=self._aim_at_player(ctx))
 
     def _execute_attack(self, ctx, kind: str, data=None) -> None:
+        if kind == "sweep":
+            self._start_sweep_warn(ctx)
+            return
         base = data if data is not None else self._aim_at_player(ctx)
         if kind == "seed_fan":
             count = 5 if self.phase == 2 else 4
@@ -1233,11 +1491,61 @@ class Harvester(_ArenaBoss):
                 _spawn_add(ctx, add_kind, px, py)
             ctx.sfx("warning")
 
+    def damage(self, amount: int, ctx, hit_pos=None) -> None:
+        # Exposed core window after a long sweep: hits deal +1 bonus damage.
+        if self.weak_point_open and amount > 0:
+            amount += 1
+        super().damage(amount, ctx, hit_pos=hit_pos)
+
     def draw(self, surf: pygame.Surface) -> None:
         super().draw(surf)
-        art.draw_harvester(surf, self.pos.x, self.pos.y, self.t,
-                           self.hp / self.max_hp, self.flash, scale=1.3)
         t = self.t
+        # Readable long-sweep telegraph: dashed corridor edges, direction
+        # chevrons and a destination reticle, all in warm amber/red.
+        if self.move_state == "sweep_warn":
+            start, end = self.sweep_start, self.sweep_end
+            dx, dy = end.x - start.x, end.y - start.y
+            dist = max(1.0, math.hypot(dx, dy))
+            ux, uy = dx / dist, dy / dist
+            nx, ny = -uy, ux
+            col = S.AMBER if self.phase == 1 else S.RED
+            for side in (-1.0, 1.0):
+                ox, oy = nx * self.radius * 0.92 * side, ny * self.radius * 0.92 * side
+                for i in range(0, int(dist), 22):
+                    a = i + 4
+                    b = min(dist, i + 15)
+                    if b <= a:
+                        continue
+                    pygame.draw.line(
+                        surf, col,
+                        (int(start.x + ox + ux * a), int(start.y + oy + uy * a)),
+                        (int(start.x + ox + ux * b), int(start.y + oy + uy * b)),
+                        1,
+                    )
+            blink = int(t * 12) % 2 == 0
+            AA.draw_telegraph_line(surf, start, end, col, t, 2 if blink else 1)
+            # Destination reticle showing where the sweep will end.
+            r = 22 + int((t * 16) % 6)
+            AA.draw_telegraph_ring(surf, end, r, col, t * 1.3, 2)
+            pygame.draw.line(surf, col, (int(end.x) - 10, int(end.y)),
+                             (int(end.x) + 10, int(end.y)), 2)
+            pygame.draw.line(surf, col, (int(end.x), int(end.y) - 10),
+                             (int(end.x), int(end.y) + 10), 2)
+            charged = 1.0 - max(0.0, self.sweep_warn_t) / max(0.05, self.sweep_warn_duration)
+            art.blit_glow(surf, self.pos.x, self.pos.y, self.radius + 10, col,
+                          int(40 + 60 * charged))
+        elif self.move_state == "sweep":
+            art.blit_glow(surf, self.pos.x, self.pos.y, self.radius + 8, S.AMBER, 60)
+            pygame.draw.line(surf, S.AMBER_DIM,
+                             (int(self.sweep_start.x), int(self.sweep_start.y)),
+                             (int(self.sweep_end.x), int(self.sweep_end.y)), 1)
+        elif self.move_state == "sweep_recover":
+            # Exposed glowing core signals the vulnerable window.
+            art.blit_glow(surf, self.pos.x, self.pos.y, self.radius + 14, S.CYAN, 60)
+            AA.draw_telegraph_ring(surf, self.pos, self.radius + 10, S.CYAN, t * 2.2, 1)
+        art.draw_harvester(surf, self.pos.x, self.pos.y, self.t,
+                           self.hp / self.max_hp, self.flash, scale=1.3,
+                           phase=self.phase)
         if self.telegraph_kind == "ring":
             AA.draw_telegraph_ring(surf, self.pos, self.radius + 22,
                                    S.MAGENTA, t, 2)
@@ -1274,12 +1582,27 @@ class Shepherd(_ArenaBoss):
         self.warning = 2.0
         self.ring_offset = random.uniform(0.0, math.tau)
         self.orbit_angle = random.uniform(0.0, math.tau)
+        self.orbit_center = pygame.Vector2(A.ARENA_ANCHOR)
         self.spiral_t = 0.0
         self.spiral_spawn_t = 0.0
         self.spiral_angle = 0.0
         self.spiral_interval = 0.11
         self.spiral_rate = 1.4
         self.spiral_duration = 1.5
+        # Rotating shield with a clear aperture: only hits arriving through
+        # the glowing opening damage the boss; other angles are deflected.
+        # Start with the aperture pointing left (deterministic), then rotate.
+        self.shield_angle = math.pi
+        self.shield_gap_half = 0.78
+        self.shield_radius = self.radius + 17.0
+        self.shield_flash_t = 0.0
+        self.shield_flash_angle = 0.0
+        # Sharp teleport to another part of the arena (no zigzag movement).
+        self.teleport_state = "idle"      # idle | charge | gone
+        self.teleport_t = 0.0
+        self.teleport_charge = 0.30
+        self.teleport_gone = 0.16
+        self.teleport_count = 0
 
     def phase_for(self, ratio: float) -> int:
         if ratio > 0.66:
@@ -1288,13 +1611,31 @@ class Shepherd(_ArenaBoss):
             return 2
         return 3
 
+    @property
+    def visible(self) -> bool:
+        return bool(self.alive) and self.teleport_state != "gone"
+
+    @property
+    def targetable(self) -> bool:
+        return (
+            bool(self.alive)
+            and not self.entering
+            and self.teleport_state != "gone"
+        )
+
+    @property
+    def shield_active(self) -> bool:
+        """Rotating aperture shield exists only in phases 2 and 3."""
+        return self.visible and not self.entering and int(self.phase) >= 2
+
     def _cycle(self):
         if self.phase == 1:
-            return ("aimed_fan", "ring", "summon")
+            return ("aimed_fan", "teleport", "ring", "summon")
         if self.phase == 2:
-            return ("aimed_fan", "ring", "ray_lance", "spiral", "summon")
-        return ("aimed_fan", "ray_lance", "ring", "spiral",
-                "summon", "ray_lance", "aimed_fan", "ring")
+            return ("aimed_fan", "ring", "teleport", "ray_lance",
+                    "spiral", "summon")
+        return ("aimed_fan", "ray_lance", "teleport", "ring", "spiral",
+                "summon", "ray_lance", "aimed_fan", "ring", "teleport")
 
     def _cancel_channels(self) -> None:
         self.spiral_t = 0.0
@@ -1315,7 +1656,10 @@ class Shepherd(_ArenaBoss):
         if self._maybe_enter_phase(ctx):
             return
         self._maybe_enter_guard(ctx)
+        self._tick_shield(dt)
         self._move(dt, ctx)
+        if self._update_teleport(dt, ctx):
+            return
         if self._grace_active(ctx):
             return
         if self.spiral_t > 0.0:
@@ -1328,20 +1672,152 @@ class Shepherd(_ArenaBoss):
         if self.attack_t <= 0.0:
             self._choose_attack(ctx)
 
+    def _tick_shield(self, dt: float) -> None:
+        if self.phase < 2:
+            self.shield_flash_t = 0.0
+            return
+        speed = {2: 1.55, 3: 1.85}[self.phase]
+        self.shield_angle = (self.shield_angle + speed * dt) % math.tau
+        self.shield_flash_t = max(0.0, self.shield_flash_t - dt)
+
     def _move(self, dt: float, ctx) -> None:
+        if self.teleport_state != "idle":
+            return
         speed = {1: 0.42, 2: 0.46, 3: 0.52}[self.phase]
         self.orbit_angle += speed * dt
-        anchor = A.ARENA_ANCHOR
+        center = self.orbit_center
         radius = 85.0 + 7.0 * math.sin(self.t * 0.6)
-        self.pos.x = anchor[0] + math.cos(self.orbit_angle) * radius
-        self.pos.y = anchor[1] + math.sin(self.orbit_angle) * radius * 0.78
-        _clamp_actor_pos(self.pos, self.radius * 0.6)
+        self.pos.x = center.x + math.cos(self.orbit_angle) * radius
+        self.pos.y = center.y + math.sin(self.orbit_angle) * radius * 0.78
+        _clamp_actor_pos(self.pos, self.radius * 0.6, A.SHEPHERD_BOUNDS)
+
+    # -- teleport --------------------------------------------------------
+    def _start_teleport(self, ctx) -> None:
+        if self.teleport_state != "idle":
+            return
+        self.teleport_state = "charge"
+        self.teleport_t = self.teleport_charge
+        self.telegraph_kind = None
+        self.telegraph_t = 0.0
+        self.spiral_t = 0.0
+        ctx.sfx("warning")
+
+    def _pick_teleport_spot(self, ctx) -> tuple[pygame.Vector2, float]:
+        """Choose an orbit centre far from the player inside the boss zone.
+
+        Candidate centres are spread across the Shepherd's own bounded area
+        (never the arena corners) and extreme zone corners are skipped so the
+        boss never parks in a spot that is awkward to hit.
+        """
+        player = ctx.player.pos
+        zone = _shepherd_center_bounds()
+        cx0, cy0 = zone.center
+        hw, hh = zone.width * 0.5, zone.height * 0.5
+        centers: list[tuple[float, float]] = [(float(A.ARENA_ANCHOR[0]),
+                                               float(A.ARENA_ANCHOR[1]))]
+        for u in (-0.82, -0.41, 0.0, 0.41, 0.82):
+            for v in (-0.78, 0.0, 0.78):
+                # Skip the four extreme corners of the zone.
+                if abs(u) > 0.6 and abs(v) > 0.5:
+                    continue
+                centers.append((cx0 + u * hw, cy0 + v * hh))
+        for v in (-0.5, 0.5):
+            centers.append((cx0, cy0 + v * hh))
+        best_center = pygame.Vector2(self.orbit_center)
+        best_angle = self.orbit_angle
+        best_score = -1e9
+        body_zone = A.SHEPHERD_BOUNDS.inflate(-self.radius - 8, -self.radius - 8)
+        for ci, (cx, cy) in enumerate(centers):
+            center = pygame.Vector2(cx, cy)
+            # Try a few orbit phases so the appearing body stays inside the
+            # boss zone and away from the player.
+            for ai, angle in enumerate((self.orbit_angle,
+                                        self.orbit_angle + math.pi * 0.5,
+                                        self.orbit_angle + math.pi,
+                                        self.orbit_angle - math.pi * 0.5)):
+                radius = 85.0
+                px = cx + math.cos(angle) * radius
+                py = cy + math.sin(angle) * radius * 0.78
+                if not body_zone.collidepoint(px, py):
+                    continue
+                pos = pygame.Vector2(px, py)
+                dist_player = (pos - player).length()
+                dist_old = (pos - pygame.Vector2(self.pos)).length()
+                score = min(dist_player, 430.0) + 0.35 * min(dist_old, 420.0)
+                if dist_player < 190.0:
+                    score -= 260.0
+                if dist_old < 140.0:
+                    score -= 200.0
+                # Deterministic tiny tie-breaker per candidate.
+                score += ((ci * 7 + ai * 3) % 5) * 2.0
+                if score > best_score:
+                    best_score = score
+                    best_center = center
+                    best_angle = angle
+        _clamp_actor_pos(best_center, 1.0, zone)
+        return best_center, best_angle
+
+    def _update_teleport(self, dt: float, ctx) -> bool:
+        if self.teleport_state == "idle":
+            return False
+        self.teleport_t -= dt
+        if self.teleport_state == "charge":
+            if self.teleport_t <= 0.0:
+                old = pygame.Vector2(self.pos)
+                ctx.fx.rings.append(Ring(old.x, old.y, 36, 0.24, S.MAGENTA, 2))
+                ctx.fx.rings.append(Ring(old.x, old.y, 18, 0.18, S.WHITE, 1))
+                ctx.fx.spark(old.x, old.y, S.MAGENTA, 14, 130, 0.26, 1)
+                center, angle = self._pick_teleport_spot(ctx)
+                self.orbit_center = center
+                self.orbit_angle = angle
+                radius = 85.0 + 7.0 * math.sin(self.t * 0.6)
+                self.pos.x = center.x + math.cos(angle) * radius
+                self.pos.y = center.y + math.sin(angle) * radius * 0.78
+                _clamp_actor_pos(self.pos, self.radius * 0.6, A.SHEPHERD_BOUNDS)
+                self.teleport_state = "gone"
+                self.teleport_t = self.teleport_gone
+                ctx.sfx("dash")
+            return True
+        # "gone" — brief absence, then visible burst at the new location.
+        if self.teleport_t <= 0.0:
+            self.teleport_state = "idle"
+            self.teleport_count += 1
+            ctx.fx.rings.append(Ring(self.pos.x, self.pos.y, 74, 0.42, S.MAGENTA, 2))
+            ctx.fx.rings.append(Ring(self.pos.x, self.pos.y, 38, 0.30, S.CYAN, 1))
+            ctx.fx.spark(self.pos.x, self.pos.y, S.MAGENTA, 10, 120, 0.3, 1)
+            ctx.fx.spark(self.pos.x, self.pos.y, S.CYAN, 6, 90, 0.22, 1)
+            ctx.fx.impact(self.pos.x, self.pos.y, S.MAGENTA, 0.7, 0.04)
+            self.attack_t = max(self.attack_t, 0.45)
+            ctx.sfx("boss_laser", 0.35)
+        return True
+
+    def _hit_blocked(self, hit_pos, ctx=None) -> bool:
+        if not self.shield_active or hit_pos is None:
+            return False
+        dx = float(hit_pos[0]) - self.pos.x
+        dy = float(hit_pos[1]) - self.pos.y
+        if dx * dx + dy * dy < 1e-6:
+            return False
+        ang = math.atan2(dy, dx)
+        diff = abs((ang - self.shield_angle + math.pi) % math.tau - math.pi)
+        if diff <= self.shield_gap_half:
+            return False
+        self.shield_flash_t = 0.22
+        self.shield_flash_angle = ang
+        return True
+
+    def damage(self, amount: int, ctx, hit_pos=None) -> None:
+        super().damage(amount, ctx, hit_pos=hit_pos)
 
     def _choose_attack(self, ctx) -> None:
         cycle = self._cycle()
         kind = cycle[self.pattern % len(cycle)]
         self.pattern += 1
         cooldown = {1: 2.1, 2: 1.7, 3: 1.3}[self.phase]
+        if kind == "teleport":
+            self._start_teleport(ctx)
+            self.attack_t = cooldown + self.teleport_charge + self.teleport_gone
+            return
         if kind == "ray_lance":
             self._execute_attack(ctx, "ray_lance")
             self.attack_t = cooldown
@@ -1355,6 +1831,9 @@ class Shepherd(_ArenaBoss):
         self._begin_telegraph(kind, duration, cooldown)
 
     def _execute_attack(self, ctx, kind: str, data=None) -> None:
+        if kind == "teleport":
+            self._start_teleport(ctx)
+            return
         base = self._aim_at_player(ctx)
         if kind == "aimed_fan":
             for off in (-0.2, 0.0, 0.2):
@@ -1419,11 +1898,77 @@ class Shepherd(_ArenaBoss):
         if self.spiral_t <= 0.0:
             self.spiral_t = 0.0
 
+    def _draw_shield_arcs(self, surf: pygame.Surface) -> None:
+        """Rotating protective ring with a bright open aperture."""
+        cx, cy = self.pos.x, self.pos.y
+        r = self.shield_radius
+        gap = self.shield_gap_half
+        # Covered arc runs from one lip of the opening all the way around to
+        # the other, leaving the aperture centred on ``shield_angle``.
+        start = self.shield_angle + gap
+        span = math.tau - gap * 2.0
+        if span <= 0.0:
+            return
+        segments = 34
+        prev = None
+        base_cols = (S.CYAN, S.STEEL, S.AMBER) if self.phase < 3 else (S.MAGENTA, S.AMBER, S.CYAN)
+        for i in range(segments + 1):
+            a = start + span * i / segments
+            x = cx + math.cos(a) * r
+            y = cy + math.sin(a) * r
+            pt = (int(round(x)), int(round(y)))
+            if prev is not None:
+                col = base_cols[(i // 6) % len(base_cols)]
+                if self.phase >= 2 and i % 8 == 0:
+                    col = S.WHITE
+                pygame.draw.line(surf, col, prev, pt, 3)
+                pygame.draw.line(surf, S.INK, (prev[0], prev[1] - 1), (pt[0], pt[1] - 1), 1)
+            prev = pt
+        # Thin inner track and glowing aperture lips.
+        r_in = r - 4.0
+        for i in range(0, segments, 2):
+            a0 = start + span * i / segments
+            a1 = start + span * (i + 1) / segments
+            pygame.draw.line(
+                surf, S.CYAN_DARK if self.phase < 3 else S.MAGENTA_DIM,
+                (int(cx + math.cos(a0) * r_in), int(cy + math.sin(a0) * r_in)),
+                (int(cx + math.cos(a1) * r_in), int(cy + math.sin(a1) * r_in)), 1,
+            )
+        for edge in (self.shield_angle - gap, self.shield_angle + gap):
+            ex = cx + math.cos(edge) * r
+            ey = cy + math.sin(edge) * r
+            art.blit_glow(surf, ex, ey, 12, S.AMBER_HOT, 74)
+            pygame.draw.circle(surf, S.WHITE, (int(ex), int(ey)), 2)
+        # Bright marker on the open side tells the player where to shoot.
+        pulse = 0.5 + 0.5 * math.sin(self.t * 8.0)
+        ox = cx + math.cos(self.shield_angle) * (r + 7.0)
+        oy = cy + math.sin(self.shield_angle) * (r + 7.0)
+        art.blit_glow(surf, ox, oy, 10, S.AMBER, int(48 + 30 * pulse))
+        if self.shield_flash_t > 0.0:
+            a = self.shield_flash_angle
+            fx0 = cx + math.cos(a) * r
+            fy0 = cy + math.sin(a) * r
+            glow_r = 14 + int(10 * (self.shield_flash_t / 0.22))
+            art.blit_glow(surf, fx0, fy0, glow_r, S.CYAN, 90)
+            pygame.draw.circle(surf, S.WHITE, (int(fx0), int(fy0)), 3, 1)
+
     def draw(self, surf: pygame.Surface) -> None:
+        if not self.visible:
+            return
         super().draw(surf)
         art.draw_shepherd(surf, self.pos.x, self.pos.y, self.t,
                           self.phase, self.flash, scale=0.82)
+        if self.shield_active:
+            self._draw_shield_arcs(surf)
         t = self.t
+        if self.teleport_state == "charge":
+            denom = max(0.05, self.teleport_charge)
+            frac = max(0.0, min(1.0, self.teleport_t / denom))
+            r = int(12 + 54 * frac)
+            AA.draw_telegraph_ring(surf, self.pos, r, S.MAGENTA, t * 2.2, 2)
+            AA.draw_telegraph_ring(surf, self.pos, max(8, r - 12), S.WHITE, -t * 2.2, 1)
+            art.blit_glow(surf, self.pos.x, self.pos.y, 44, S.MAGENTA,
+                          int(48 + 70 * (1.0 - frac)))
         if self.telegraph_kind == "ring":
             AA.draw_telegraph_ring(surf, self.pos, self.radius + 26,
                                    S.MAGENTA, t, 2)
@@ -1467,14 +2012,25 @@ class Herder(_ArenaBoss):
         self.dash_followup_done = True
         self.summon_cd = 0.0
         self._phase_summon_pending = False
+        # Short sharp lunge (additional movement type) alongside the classic
+        # long dash_charge.  ``dash_mode`` distinguishes the two while both
+        # share the same readable wind-up / move / recovery state machine.
+        self.dash_mode = "dash"
+        self.dash_total_warn = 0.75
+        self.lunge_range = 132.0
+        self.lunge_speed = 640.0
+        self.lunge_warn = 0.48
+        self.lunge_recover = 0.58
+        self.last_lunge_dir = pygame.Vector2(-1.0, 0.0)
 
     def phase_for(self, ratio: float) -> int:
         return 2 if ratio <= 0.5 else 1
 
     def _cycle(self):
         if self.phase == 2:
-            return ("fan", "dash_charge", "ring", "summon", "fan", "ring")
-        return ("fan", "dash_charge", "ring", "fan", "ring")
+            return ("fan", "dash_charge", "ring", "lunge", "summon",
+                    "fan", "lunge", "ring")
+        return ("fan", "lunge", "dash_charge", "ring", "fan", "lunge", "ring")
 
     def _cancel_channels(self) -> None:
         if self.dash_state in ("warn", "dash"):
@@ -1512,7 +2068,10 @@ class Herder(_ArenaBoss):
             if self.dash_warn_t <= 0.0:
                 self.dash_state = "dash"
                 self.dash_left = self.dash_range
-                self.dash_speed = 450.0 if self.phase == 2 else 435.0
+                if self.dash_mode == "lunge":
+                    self.dash_speed = self.lunge_speed * (1.08 if self.phase == 2 else 1.0)
+                else:
+                    self.dash_speed = 450.0 if self.phase == 2 else 435.0
                 ctx.sfx("dash")
             return
         if self.dash_state == "dash":
@@ -1520,8 +2079,10 @@ class Herder(_ArenaBoss):
         if self.dash_state == "recover":
             self.dash_recover_t -= dt
             if self.dash_recover_t <= 0.0:
+                was_lunge = self.dash_mode == "lunge"
                 self.dash_state = "idle"
-                if self.phase == 2 and not self.dash_followup_done:
+                self.dash_mode = "dash"
+                if self.phase == 2 and not self.dash_followup_done and not was_lunge:
                     self.dash_followup_done = True
                     self._start_dash_warn(ctx, 0.60)
             return
@@ -1547,7 +2108,13 @@ class Herder(_ArenaBoss):
                          S.RED_DIM, 2, 3, 0.24)
             if self.dash_left <= 1e-6:
                 self.dash_state = "recover"
-                self.dash_recover_t = 0.72 if self.phase == 2 else 0.95
+                if self.dash_mode == "lunge":
+                    self.dash_recover_t = self.lunge_recover
+                else:
+                    self.dash_recover_t = 0.72 if self.phase == 2 else 0.95
+                # Small landing burst sells the abrupt stop.
+                ctx.fx.rings.append(Ring(self.pos.x, self.pos.y, 20, 0.24,
+                                         S.AMBER if self.dash_mode == "lunge" else S.RED, 1))
         elif self.dash_state in ("idle", "recover", "warn"):
             # Smoothly rejoin the orbit after a dash (no teleportation).
             if self.dash_offset.length_squared() > 0.01 and self.dash_state != "warn":
@@ -1561,7 +2128,7 @@ class Herder(_ArenaBoss):
         self.dash_offset.x = self.pos.x - base_x
         self.dash_offset.y = self.pos.y - base_y
 
-    def _start_dash_warn(self, ctx, duration: float) -> None:
+    def _start_dash_warn(self, ctx, duration: float, *, mode: str = "dash") -> None:
         base = self._aim_at_player(ctx)
         # Slight lead prediction, capped so a full dash can be dodged.
         target = ctx.player.pos + ctx.player.vel * 0.18
@@ -1569,11 +2136,41 @@ class Herder(_ArenaBoss):
         diff = (lead - base + math.pi) % math.tau - math.pi
         angle = base + max(-0.28, min(0.28, diff))
         self.dash_dir = pygame.Vector2(math.cos(angle), math.sin(angle))
-        self.dash_warn_t = duration
+        self.dash_mode = "lunge" if mode == "lunge" else "dash"
+        if self.dash_mode == "lunge":
+            self.dash_range = self.lunge_range
+            self.last_lunge_dir = self.dash_dir.copy()
+            self.dash_total_warn = max(0.05, duration)
+            self.dash_warn_t = duration
+            self.dash_recover_t = self.lunge_recover
+            cooldown = 1.55 if self.phase == 2 else 2.05
+        else:
+            self.dash_range = 380.0
+            self.dash_total_warn = max(0.05, duration)
+            self.dash_warn_t = duration
+            cooldown = 1.72 if self.phase == 2 else 2.3
         self.dash_state = "warn"
         self.telegraph_kind = None
         self.telegraph_t = 0.0
-        self.attack_t = max(0.4, (1.72 if self.phase == 2 else 2.3) - duration)
+        self.dash_followup_done = True if self.dash_mode == "lunge" else self.dash_followup_done
+        self.attack_t = max(0.4, cooldown - duration)
+
+    def _start_lunge_warn(self, ctx, duration: float | None = None) -> None:
+        """Telegraphed short sharp lunge: shorter range and faster recovery."""
+        duration = self.lunge_warn if duration is None else duration
+        if self.phase == 2:
+            duration *= 0.9
+        self._start_dash_warn(ctx, duration, mode="lunge")
+        ctx.sfx("warning")
+
+    @property
+    def lunge_ready(self) -> bool:
+        return self.dash_state == "idle"
+
+    @property
+    def weak_point_open(self) -> bool:
+        """Core is exposed during recovery after a dash or lunge."""
+        return self.dash_state == "recover"
 
     def attack(self, ctx) -> None:
         cycle = self._cycle()
@@ -1581,8 +2178,12 @@ class Herder(_ArenaBoss):
         self.pattern += 1
         if kind == "dash_charge":
             self.dash_followup_done = self.phase != 2
+            self.dash_mode = "dash"
             self._start_dash_warn(ctx, 0.60 if self.phase == 2 else 0.75)
             ctx.sfx("warning")
+            return
+        if kind == "lunge":
+            self._start_lunge_warn(ctx)
             return
         self._execute_attack(ctx, kind)
 
@@ -1595,8 +2196,12 @@ class Herder(_ArenaBoss):
             kind = "fan"
         if kind == "dash_charge":
             self.dash_followup_done = self.phase != 2
+            self.dash_mode = "dash"
             self._start_dash_warn(ctx, 0.60 if self.phase == 2 else 0.75)
             ctx.sfx("warning")
+            return
+        if kind == "lunge":
+            self._start_lunge_warn(ctx)
             return
         duration = {"fan": 0.45, "ring": 0.5, "summon": 0.45}[kind]
         if kind == "ring":
@@ -1638,17 +2243,45 @@ class Herder(_ArenaBoss):
         self.summon_cd = 8.0
         ctx.sfx("warning")
 
+    def damage(self, amount: int, ctx, hit_pos=None) -> None:
+        # Weak point: the glowing core opens for a short window after each
+        # dash/lunge recovery, so hits then deal +1 bonus damage.
+        if self.weak_point_open and amount > 0:
+            amount += 1
+        super().damage(amount, ctx, hit_pos=hit_pos)
+
     def draw(self, surf: pygame.Surface) -> None:
         super().draw(surf)
         charge = 0.0
         if self.dash_state == "warn":
-            charge = 1.0 - max(0.0, self.dash_warn_t) / (0.6 if self.phase == 2 else 0.75)
+            denom = max(0.05, self.dash_total_warn)
+            charge = 1.0 - max(0.0, self.dash_warn_t) / denom
             end = (self.pos.x + self.dash_dir.x * self.dash_range,
                    self.pos.y + self.dash_dir.y * self.dash_range)
-            AA.draw_telegraph_line(surf, self.pos, end, S.RED, self.t, 2)
-            art.blit_glow(surf, end[0], end[1], 16, S.RED, 46)
+            is_lunge = self.dash_mode == "lunge"
+            col = S.AMBER if is_lunge else S.RED
+            AA.draw_telegraph_line(surf, self.pos, end, col, self.t, 2 if not is_lunge else 3)
+            if is_lunge:
+                # Short sharp lunge: compact dashed arrow and landing reticle.
+                for i in range(1, 5):
+                    frac = i / 5.0
+                    px = self.pos.x + self.dash_dir.x * self.dash_range * frac
+                    py = self.pos.y + self.dash_dir.y * self.dash_range * frac
+                    nx, ny = -self.dash_dir.y, self.dash_dir.x
+                    w = 4 * frac
+                    pygame.draw.line(surf, col, (px - nx * w, py - ny * w),
+                                     (px + nx * w, py + ny * w), 1)
+                r = int(10 + 6 * charge)
+                pygame.draw.circle(surf, col, (int(end[0]), int(end[1])), r, 2)
+            art.blit_glow(surf, end[0], end[1], 16 if not is_lunge else 22,
+                          col, 46 if not is_lunge else 62)
+        exposed = self.weak_point_open
         art.draw_herder(surf, self.pos.x, self.pos.y, self.t,
-                        self.hp / self.max_hp, self.flash, charge=charge)
+                        self.hp / self.max_hp, self.flash, charge=charge,
+                        phase=self.phase, exposed=exposed)
+        if exposed:
+            AA.draw_telegraph_ring(surf, self.pos, self.radius + 10, S.CYAN, self.t * 2.4, 1)
+            art.blit_glow(surf, self.pos.x, self.pos.y, self.radius + 8, S.CYAN, 48)
         t = self.t
         if self.telegraph_kind == "ring":
             AA.draw_telegraph_ring(surf, self.pos, self.radius + 18,
@@ -1707,6 +2340,11 @@ class Pickup:
         x, y = int(self.pos.x), int(self.pos.y + bob)
         if self.kind == "shard":
             art.draw_shard(surf, x, y, self.t)
+            # orbiting sparkle pixel around the crystal
+            a = self.t * 3.2
+            sx = x + int(round(math.cos(a) * 9))
+            sy = y + int(round(math.sin(a) * 6))
+            surf.set_at((sx, sy), P.MAGENTA[5] if int(self.t * 6) % 2 else S.WHITE)
         else:
             glow_col = {
                 "repair": S.GREEN,
@@ -1714,9 +2352,14 @@ class Pickup:
                 "triple": S.CYAN,
                 "shield": S.CYAN,
             }.get(self.kind, S.CYAN)
-            art.blit_glow(surf, x, y, 12, glow_col, 52)
+            pulse = 0.5 + 0.5 * math.sin(self.t * 5.0)
+            art.blit_glow(surf, x, y, 12 + int(pulse * 2), glow_col, 46 + int(18 * pulse))
             spr = art.pickup_sprite(self.kind)
             surf.blit(spr, (x - spr.get_width() // 2, y - spr.get_height() // 2))
+            # tiny rotating rim highlight
+            if int(self.t * 4.0) % 3 == 0:
+                surf.set_at((x + 7, y - 6), glow_col)
+                surf.set_at((x - 7, y + 6), S.WHITE)
 
 
 class BeamHazard:

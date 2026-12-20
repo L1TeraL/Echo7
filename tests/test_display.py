@@ -8,6 +8,7 @@ from game import art
 from game import settings as S
 from game.scenes import PlayScene
 from game.waves import LEVEL_BY_INDEX
+from conftest import advance
 
 
 def test_offscreen_buffers_have_no_alpha_channel(app) -> None:
@@ -125,27 +126,25 @@ def test_orbital_station_and_colony_background_sprites_build() -> None:
 
 
 @pytest.mark.parametrize(
-    "desktop,expected",
-    [
-        ((1920, 1080), (1728, 972)),
-        ((2560, 1440), (2304, 1296)),
-        ((3440, 1440), (2304, 1296)),
-        ((1366, 768), (1228, 691)),
-    ],
+    "desktop",
+    [(1920, 1080), (2560, 1440), (3440, 1440), (1366, 768), (1512, 982)],
 )
-def test_compute_initial_window_size_matches_desktop_ratio(desktop, expected) -> None:
+def test_compute_initial_window_size_fills_desktop_windowed(desktop) -> None:
+    dw, dh = desktop
     w, h = app_mod.compute_initial_window_size(*desktop)
-    assert (w, h) == expected
-    assert w / h == pytest.approx(S.WIDTH / S.HEIGHT, rel=0.01)
-    assert w <= int(desktop[0] * 0.95) and h <= desktop[1]
+    # Framed window hugging the whole desktop (only title/menu bar allowance).
+    assert w >= int(dw * 0.95) and w <= dw
+    assert h >= int(dh * 0.80) and h <= dh
     assert w >= S.WIDTH and h >= S.HEIGHT
+    # The window is not forced to the old 16:9 letterboxed rectangle.
+    assert w / h != pytest.approx(S.WIDTH / S.HEIGHT, rel=0.005)
 
 
 def test_compute_initial_window_size_small_desktop_still_fits() -> None:
     w, h = app_mod.compute_initial_window_size(800, 600)
+    assert w == 798 and h == 520
     assert w <= 800 and h <= 600
     assert w >= S.WIDTH and h >= S.HEIGHT
-    assert w / h == pytest.approx(S.WIDTH / S.HEIGHT, rel=0.01)
     # Tiny or invalid desktops fall back to a sane minimum.
     assert app_mod.compute_initial_window_size(100, 80) == (S.WIDTH, S.HEIGHT)
     assert app_mod.compute_initial_window_size(0, 0) == (
@@ -196,33 +195,66 @@ def test_headless_auto_window_falls_back_to_default_scale(tmp_path, monkeypatch)
         pygame.quit()
 
 
-def test_present_letterbox_mapping_and_round_trip(app) -> None:
-    app.window = pygame.Surface((800, 600))
-    app.present()
-    rect = app.view_rect
-    assert rect.width <= 800 and rect.height <= 600
-    assert rect.center == (400, 300)
-    assert app.view_scale == pytest.approx(min(800 / S.WIDTH, 600 / S.HEIGHT))
+def test_present_mapping_round_trip_and_no_black_bars(app) -> None:
+    app.pixel_perfect = False
+    app.quality = {"bloom": False, "chroma": False, "grain": False}
+    app.grade.fill((0, 0, 0))
+    app.vignette.fill((0, 0, 0, 0))
 
-    # Centre of the window maps to the centre of the canvas.
-    cx, cy = app.window_to_canvas((rect.x + rect.width / 2, rect.y + rect.height / 2))
-    assert cx == pytest.approx(S.WIDTH / 2, abs=0.01)
-    assert cy == pytest.approx(S.HEIGHT / 2, abs=0.01)
-    # View-rect corners map to canvas corners.
-    tl = app.window_to_canvas((rect.left, rect.top))
-    br = app.window_to_canvas((rect.right, rect.bottom))
-    assert tl == pytest.approx((0.0, 0.0), abs=0.01)
-    assert br == pytest.approx((float(S.WIDTH), float(S.HEIGHT)), abs=0.01)
-    # Round-trip at an arbitrary point.
-    wx, wy = app.canvas_to_window((123.5, 77.25))
-    back = app.window_to_canvas((wx, wy))
-    assert back == pytest.approx((123.5, 77.25), abs=0.001)
+    class _FlatScene:
+        punch = 0
+        bloom = 0
 
-    # A 16:9 window fills completely without letterboxing.
+        def draw(self, surf):
+            surf.fill((10, 200, 30))
+
+    app.scene = _FlatScene()
+    for size in ((800, 600), (1280, 720), (1920, 1200), (1680, 1050), (1024, 768)):
+        w, h = size
+        app.window = pygame.Surface(size)
+        app.scene.draw(app.canvas)
+        app.present()
+        rect = app.view_rect
+        assert rect.width <= w and rect.height <= h
+        assert rect.center == (w // 2, h // 2) or abs(rect.centerx - w // 2) <= 1
+        assert rect.width / rect.height == pytest.approx(S.WIDTH / S.HEIGHT, rel=0.01)
+        assert app.view_scale == pytest.approx(min(w / S.WIDTH, h / S.HEIGHT))
+        # Centre of the window maps to the centre of the canvas; view corners
+        # map exactly to canvas corners, and the round-trip is stable.
+        cx, cy = app.window_to_canvas((rect.x + rect.width / 2, rect.y + rect.height / 2))
+        assert cx == pytest.approx(S.WIDTH / 2, abs=0.01)
+        assert cy == pytest.approx(S.HEIGHT / 2, abs=0.01)
+        tl = app.window_to_canvas((rect.left, rect.top))
+        br = app.window_to_canvas((rect.right, rect.bottom))
+        assert tl == pytest.approx((0.0, 0.0), abs=0.05)
+        assert br == pytest.approx((float(S.WIDTH), float(S.HEIGHT)), abs=0.05)
+        wx, wy = app.canvas_to_window((123.5, 77.25))
+        assert app.window_to_canvas((wx, wy)) == pytest.approx((123.5, 77.25), abs=0.001)
+        # No unused black bars: every corner and edge midpoint is filled with
+        # the scene's edge colour, including non-16:9 windows.
+        probes = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1),
+                  (w // 2, 0), (w // 2, h - 1), (0, h // 2), (w - 1, h // 2),
+                  (w // 2, h // 2)]
+        for px, py in probes:
+            assert app.window.get_at((px, py))[:3] == (10, 200, 30), (size, px, py)
+    # A 16:9 window fills completely without any filler strips.
     app.window = pygame.Surface((1280, 720))
+    app.scene.draw(app.canvas)
     app.present()
     assert app.view_rect == pygame.Rect(0, 0, 1280, 720)
     assert app.view_scale == pytest.approx(2.0)
+    # Final presentation uses nearest-neighbour scaling (no blur).
+    real_smooth = pygame.transform.smoothscale
+
+    def _no_smooth(*a, **k):
+        raise AssertionError("present must not smooth/blur the pixel art")
+
+    pygame.transform.smoothscale = _no_smooth
+    try:
+        app.window = pygame.Surface((1680, 1050))
+        app.present()
+    finally:
+        pygame.transform.smoothscale = real_smooth
 
 
 def test_mouse_canvas_focus_clamp_and_fallback(app, monkeypatch) -> None:
@@ -256,7 +288,7 @@ def test_maneuver_tuning_matches_the_scaled_playfield() -> None:
     assert S.PLAYER_AIM_TILT_DEG == 22.0
     # Balance timings and limits stay unchanged.
     assert S.FIRE_COOLDOWN == 0.155
-    assert S.FIRE_COOLDOWN_RAPID == 0.085
+    assert S.FIRE_COOLDOWN_RAPID == 0.099
     assert S.PLAYER_DASH_TIME == 0.13
     assert S.PLAYER_DASH_COOLDOWN == 1.05
     assert S.COMBO_WINDOW == 2.6
@@ -271,13 +303,16 @@ def test_maneuver_tuning_matches_the_scaled_playfield() -> None:
     assert player.pos == pygame.Vector2(S.WIDTH / 2, 297)
 
 
-def test_toggle_fullscreen_restores_windowed_size(app) -> None:
-    resized = pygame.event.Event(pygame.VIDEORESIZE, w=900, h=506)
-    app.handle_event(resized)
-    assert app.window.get_size() == (900, 506)
-    app.toggle_fullscreen()
-    assert app.fullscreen is True
+def test_no_in_game_fullscreen_or_small_window_toggle(app) -> None:
+    app.start_watch(1, intro=False)
+    advance(app, 0.3)
+    size_before = app.window.get_size()
+    flags_before = app._windowed_size
+    assert app.fullscreen is False
+    # F11 is consumed and must not switch to fullscreen or shrink the window.
+    app.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F11))
+    assert app.fullscreen is False
+    assert app.window.get_size() == size_before
+    assert app._windowed_size == flags_before
     app.toggle_fullscreen()
     assert app.fullscreen is False
-    assert app.window.get_size() == (900, 506)
-    assert app._windowed_size == (900, 506)

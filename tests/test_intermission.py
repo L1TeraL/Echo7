@@ -128,7 +128,7 @@ def test_summary_menu_and_weapon_subshield_render_required_text(app, monkeypatch
     joined = "\n".join(texts)
     for expected in (
         "МЕЖДУ ВАХТАМИ", "ВАХТА 7 ПРОЙДЕНА", "СЧЁТ 4200",
-        "ОСКОЛКИ 3   +20 ИСКР", "ИСКРЫ: 77", "ОРУЖИЕ: ВЕЕР",
+        "ОСКОЛКИ 3   +20 ИСКР", "ИСКРЫ: 77", "ОРУЖИЕ: ТРОЙНОЙ ВЫСТРЕЛ",
         "ДАЛЬШЕ: ВАХТА 8", "ПРОДОЛЖИТЬ", "ВЫБОР ОРУЖИЯ",
         "МАСТЕРСКАЯ", "В ГЛАВНОЕ МЕНЮ",
     ):
@@ -141,7 +141,7 @@ def test_summary_menu_and_weapon_subshield_render_required_text(app, monkeypatch
     scene.draw(app.canvas)
     joined = "\n".join(texts)
     for expected in (
-        "ВЫБОР ОРУЖИЯ", "ИМПУЛЬС", "ВЕЕР", "ЛАНЦЕТ", "ПЛАЗМА",
+        "ВЫБОР ОРУЖИЯ", "ИМПУЛЬС", "ТРОЙНОЙ ВЫСТРЕЛ", "ЛАНЦЕТ", "ПЛАЗМА",
         "АКТИВНО", "КУПЛЕНО", "НЕ КУПЛЕНО", "РОЛЬ:",
     ):
         assert expected in joined, expected
@@ -270,6 +270,7 @@ def test_weapon_subscreen_navigation_activation_and_unowned(app) -> None:
 
 
 def test_workshop_overlay_preserves_state_and_input_does_not_leak(app) -> None:
+    app.progress["unlocked"] = 12
     app.progress["sparks"] = 100
     app.progress["owned_weapons"] = ["impulse"]
     app.progress["active_weapon"] = "impulse"
@@ -308,14 +309,14 @@ def test_workshop_overlay_preserves_state_and_input_does_not_leak(app) -> None:
     assert panel.current_id() == "fan"
     _key(panel, pygame.K_RETURN)
     assert app.progress["owned_weapons"] == ["impulse", "fan"]
-    assert progression.sparks(app.progress) == 10
+    assert progression.sparks(app.progress) == 20
     assert app.progress["active_weapon"] == "fan"
     assert save_mod.load(app.save_path)["owned_weapons"] == ["impulse", "fan"]
     _key(scene, pygame.K_ESCAPE)
     assert scene.workshop is None
     assert scene.mode == "main"
     assert scene.selected == 2
-    assert scene.balance == 10
+    assert scene.balance == 20
     assert scene.active_weapon == "fan"
     scene.draw(app.canvas)
 

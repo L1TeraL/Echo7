@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from . import settings as S
+
 
 # ---------------------------------------------------------------------------
 # Catalogue
@@ -31,38 +33,59 @@ class WeaponSpec:
     role: str = ""
     feature: str = ""
     radius: float = 2.0
+    # Chapter progression: the weapon becomes purchasable once the player has
+    # reached this watch (``progress["unlocked"] >= unlock_watch``).
+    unlock_watch: int = 1
+    # Lateral offset (px) between parallel beams of the base triple-shot
+    # weapon.  Zero means every pellet leaves from the same muzzle along its
+    # own angle.
+    parallel_spacing: float = 0.0
 
 
 # Hotkey order 1-4 is fixed by the spec.
 WEAPON_ORDER = ("impulse", "fan", "lancet", "plasma")
 
+# Temporary "triple shot" pickup: every weapon gets two extra shots offset by
+# this angle (degrees) from the central aim.  A base triple-shot weapon keeps
+# its three parallel rays and adds one outer ray 11 degrees beyond each
+# extreme ray, for exactly five rays total.
+TRIPLE_BUFF_ANGLE_DEG = 11.0
+
 WEAPONS: dict[str, WeaponSpec] = {
+    # Imbalance between the four weapons stays deliberate: impulse is the
+    # baseline, the triple shot trades cadence for three parallel lanes,
+    # lancet trades a little cadence for piercing damage, and plasma trades
+    # direct fire for a large area blast.
     "impulse": WeaponSpec(
         id="impulse", name="ИМПУЛЬС", price=0,
         cooldown=0.155, rapid_cd=0.099, speed=717, damage=1,
         role="База",
         feature="Один точный выстрел. Поведение не меняется.",
+        unlock_watch=1,
     ),
     "fan": WeaponSpec(
-        id="fan", name="ВЕЕР", price=90,
+        id="fan", name="ТРОЙНОЙ ВЫСТРЕЛ", price=80,
         cooldown=0.34, rapid_cd=0.22, speed=717, damage=1,
-        pellets=3, spread=18,
-        role="Толпа и ближний бой",
-        feature="Три пули веером ±18°. По одиночной цели слабее импульса.",
+        pellets=3, spread=0.0, parallel_spacing=8.0,
+        role="Три параллельных луча",
+        feature="Три параллельных луча прямо по курсу. Без веера.",
+        unlock_watch=3,
     ),
     "lancet": WeaponSpec(
-        id="lancet", name="ЛАНЦЕТ", price=120,
-        cooldown=0.46, rapid_cd=0.292, speed=860, damage=2,
+        id="lancet", name="ЛАНЦЕТ", price=110,
+        cooldown=0.19, rapid_cd=0.122, speed=740, damage=2,
         pierce=2, radius=2.4,
         role="Цепочки и плотные ряды",
-        feature="Пробивает до 3 целей подряд; каждая цель — один раз за снаряд.",
+        feature="Прямой луч, пробивает до 3 целей подряд; каждая цель — один раз.",
+        unlock_watch=5,
     ),
     "plasma": WeaponSpec(
-        id="plasma", name="ПЛАЗМА", price=160,
+        id="plasma", name="ПЛАЗМА", price=150,
         cooldown=0.66, rapid_cd=0.42, speed=360, damage=2,
         splash_radius=64.8, life=1.5,
         role="Взрыв по площади",
-        feature="Медленный сгусток: взрыв R64.8 при контакте или через 1.5 с.",
+        feature="Медленный сгусток: взрыв R64.8 при контакте или через 1.5 с. Рассыпает метеориты.",
+        unlock_watch=7,
     ),
 }
 
@@ -171,6 +194,19 @@ def weapon_ids() -> tuple[str, ...]:
     return WEAPON_ORDER
 
 
+def unlocked_watch(progress: dict) -> int:
+    """Furthest watch reached in the campaign (clamped to 1..WATCH_COUNT)."""
+    return max(1, min(S.WATCH_COUNT, _as_int(progress.get("unlocked"), 1)))
+
+
+def weapon_unlocked(progress: dict, weapon_id) -> bool:
+    """Whether a weapon is available for purchase at the current chapter stage."""
+    spec = WEAPONS.get(weapon_id) if isinstance(weapon_id, str) else None
+    if spec is None:
+        return False
+    return unlocked_watch(progress) >= int(spec.unlock_watch)
+
+
 def owned_weapons(progress: dict) -> list[str]:
     """Known, de-duplicated weapon IDs, always including impulse."""
     raw = progress.get("owned_weapons")
@@ -244,6 +280,8 @@ def buy_weapon(progress: dict, weapon_id: str) -> bool:
     """Buy and immediately select a weapon.  No-op with a reason to fail."""
     spec = WEAPONS.get(weapon_id)
     if spec is None or weapon_id in owned_weapons(progress):
+        return False
+    if not weapon_unlocked(progress, weapon_id):
         return False
     if sparks(progress) < spec.price:
         return False

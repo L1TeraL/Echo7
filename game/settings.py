@@ -114,14 +114,17 @@ COLONY_DAMAGE_ENEMY = 11
 GROUND_Y = 337
 
 # --- Orbital boss arena -----------------------------------------------------
-ARENA_W = 1280
-ARENA_H = 720
-ARENA_MARGIN = 24
-ARENA_ANCHOR = (640, 360)
-PLAYER_SPAWN = (640, 570)
+ARENA_W = 1920
+ARENA_H = 1080
+ARENA_MARGIN = 32
+ARENA_ANCHOR = (960, 540)
+PLAYER_SPAWN = (960, 880)
+# Bounded combat area for the Shepherd (last boss): a spacious central zone,
+# far from the arena corners, in which it moves and teleports freely.
+SHEPHERD_AREA = (410, 260, 1100, 560)
 PLAYER_ARENA_MARGIN = 14
 ARENA_ZOOM_BASE = 0.80
-ARENA_ZOOM_MIN = 0.72
+ARENA_ZOOM_MIN = 0.66
 ARENA_ZOOM_MAX = 0.86
 ARENA_ZOOM_TRANSITION = 1.0
 ARENA_CENTER_WEIGHT_BOSS = 0.55

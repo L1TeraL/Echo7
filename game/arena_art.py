@@ -215,6 +215,12 @@ def draw_arena_background(surf: pygame.Surface, camera, t: float,
                     surf.set_at((ix + d, iy), ray)
                     surf.set_at((ix, iy - d), ray)
                     surf.set_at((ix, iy + d), ray)
+    # Low-contrast distant dressing (tiny galaxy + dust) layered additively.
+    try:
+        from . import environment
+        environment.draw_arena_dressing(surf, seed, t, (cx, cy))
+    except Exception:
+        pass
 
 
 def draw_warp_overlay(surf: pygame.Surface, progress: float, t: float,

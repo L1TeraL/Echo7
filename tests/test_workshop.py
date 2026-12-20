@@ -134,6 +134,7 @@ def test_panel_navigation_tabs_rows_wrap_and_remember_rows(app) -> None:
 # ---------------------------------------------------------------------------
 
 def test_buy_weapon_selects_and_saves_then_rejects_insufficient(app) -> None:
+    app.progress["unlocked"] = 12
     app.progress["sparks"] = 100
     app.progress["owned_weapons"] = ["impulse"]
     app.progress["active_weapon"] = "impulse"
@@ -151,11 +152,11 @@ def test_buy_weapon_selects_and_saves_then_rejects_insufficient(app) -> None:
     assert panel.activate() == "bought"
     assert panel.message == "КУПЛЕНО"
     assert 1.5 <= panel.message_t <= 2.0
-    assert app.progress["sparks"] == 10
+    assert app.progress["sparks"] == 20
     assert app.progress["owned_weapons"] == ["impulse", "fan"]
     assert app.progress["active_weapon"] == "fan"
     saved = save_mod.load(_save_path(app))
-    assert saved["sparks"] == 10
+    assert saved["sparks"] == 20
     assert saved["owned_weapons"] == ["impulse", "fan"]
     assert saved["active_weapon"] == "fan"
 
@@ -187,7 +188,8 @@ def test_buy_weapon_selects_and_saves_then_rejects_insufficient(app) -> None:
 
 
 def test_purchase_weapon_with_exact_funds_after_owning_other(app) -> None:
-    app.progress["sparks"] = 120
+    app.progress["unlocked"] = 12
+    app.progress["sparks"] = 110
     app.progress["owned_weapons"] = ["impulse", "fan"]
     app.progress["active_weapon"] = "fan"
     panel = workshop.WorkshopPanel(app)
@@ -229,6 +231,7 @@ def test_upgrade_purchase_levels_max_and_insufficient(app) -> None:
 
 
 def test_panel_messages_clear_after_timeout(app) -> None:
+    app.progress["unlocked"] = 12
     app.progress["sparks"] = 200
     panel = workshop.WorkshopPanel(app)
     _key(panel, pygame.K_DOWN)
@@ -243,6 +246,7 @@ def test_panel_messages_clear_after_timeout(app) -> None:
 
 
 def test_save_failure_does_not_crash_and_keeps_purchase(monkeypatch, app) -> None:
+    app.progress["unlocked"] = 12
     app.progress["sparks"] = 100
 
     def boom() -> None:
@@ -253,7 +257,7 @@ def test_save_failure_does_not_crash_and_keeps_purchase(monkeypatch, app) -> Non
     _key(panel, pygame.K_DOWN)
     assert panel.activate() == "bought"
     assert panel.message == "КУПЛЕНО"
-    assert app.progress["sparks"] == 10
+    assert app.progress["sparks"] == 20
     assert app.progress["owned_weapons"] == ["impulse", "fan"]
 
 
