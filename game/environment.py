@@ -252,6 +252,20 @@ class WatchEnvironment:
             surf.blit(spr, (int(round(wx)) - spr.get_width() // 2,
                             int(round(wy)) - spr.get_height() // 2))
 
+    def draw_back_ext(self, surf: pygame.Surface, t: float, parallax: float,
+                      fw: int, fh: int, ox: int, oy: int) -> None:
+        """Frame-aware backdrop: same cached layer anchored to the safe area."""
+        dx = -_BACK_PAD_X - int(round(parallax * 0.035)) + int(round(math.sin(t * 0.07 + self.index) * 3))
+        surf.blit(self._back, (ox + dx, oy - _BACK_PAD_Y))
+
+    def draw_mid_ext(self, surf: pygame.Surface, t: float, parallax: float,
+                     ox: int, oy: int) -> None:
+        for spr, x, y, speed, drift in self._asteroids:
+            wy = (y + t * speed) % (S.HEIGHT + 40) - 20
+            wx = x + math.sin(t * 0.12 + y) * drift - parallax * 0.06
+            surf.blit(spr, (ox + int(round(wx)) - spr.get_width() // 2,
+                            oy + int(round(wy)) - spr.get_height() // 2))
+
 
 @lru_cache(maxsize=16)
 def get_environment(index: int) -> WatchEnvironment:
@@ -287,6 +301,38 @@ def _arena_dressing(seed: int) -> pygame.Surface:
     for _ in range(28):
         x = rng.randrange(w)
         y = rng.randrange(24, S.HEIGHT - 24)
+        v = rng.randrange(6, 15)
+        surf.set_at((x, y), (v, v + 2, min(255, v + 6)))
+    return surf
+
+
+def draw_arena_dressing_ext(surf: pygame.Surface, seed: int, t: float,
+                            camera_center, fw: int, fh: int) -> None:
+    """Extended additive dressing for the full-bleed arena frame."""
+    base = _arena_dressing_ext(seed, int(fw), int(fh))
+    cx, cy = camera_center if camera_center is not None else A.ARENA_ANCHOR
+    dx = ((cx - A.ARENA_ANCHOR[0]) * 0.03 + t * 0.5) % 32
+    surf.blit(base, (-int(dx), 0), special_flags=pygame.BLEND_RGB_ADD)
+
+
+@lru_cache(maxsize=16)
+def _arena_dressing_ext(seed: int, fw: int, fh: int) -> pygame.Surface:
+    rng = random.Random(int(seed) * 911 + 5)
+    w = fw + 32
+    surf = pygame.Surface((w, fh))
+    surf.fill((0, 0, 0))
+    gx = rng.randrange(90, max(91, w - 120))
+    gy = rng.randrange(44, max(45, min(fh - 20, 160)))
+    col = P.mix(P.VIOLET[2], P.STEEL[2], 0.45)
+    for i in range(18):
+        a = i * 0.35
+        x = gx + int(math.cos(a) * (5 + i * 0.5))
+        y = gy + int(math.sin(a) * (2 + i * 0.18))
+        if 0 <= x < w and 0 <= y < fh:
+            surf.set_at((x, y), col)
+    for _ in range(int(28 * fw * fh / (S.WIDTH * S.HEIGHT)) + 8):
+        x = rng.randrange(w)
+        y = rng.randrange(24, max(25, fh - 24))
         v = rng.randrange(6, 15)
         surf.set_at((x, y), (v, v + 2, min(255, v + 6)))
     return surf

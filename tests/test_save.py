@@ -29,9 +29,17 @@ def test_round_trip(tmp_path) -> None:
         "active_weapon": "lancet",
         "ship_upgrades": {"armor": 2, "engine": 1, "shield": 0, "weapon": 3},
         "station_upgrades": {"oxygen": 2, "manipulator": 1, "circuit": 1},
+        "chapter": 1,
+        "chapters_completed": [],
+        "alien_mods": {"weapon": None, "hull": None},
+        "alien_mods_owned": [],
+        "story_flags": {},
     }
     save_mod.save(payload, path)
     loaded = save_mod.load(path)
+    # Chapter 1 completion is also inferred from true/duty endings.
+    assert loaded["chapters_completed"] == [1]
+    payload["chapters_completed"] = [1]
     assert loaded == payload
 
 
@@ -47,7 +55,7 @@ def test_unlocked_is_clamped_and_unknown_fields_ignored(tmp_path) -> None:
     path = tmp_path / "save.json"
     path.write_text(json.dumps({"unlocked": 99, "endings": ["true", 4, "silence"]}), encoding="utf-8")
     data = save_mod.load(str(path))
-    assert data["unlocked"] == 12
+    assert data["unlocked"] == 26
     assert data["endings"] == ["true", "silence"]
 
 
@@ -85,7 +93,7 @@ def test_day_fields_are_sanitized(tmp_path) -> None:
     }), encoding="utf-8")
     data = save_mod.load(str(path))
     assert data["days_done"] == [1, 3]
-    assert data["day_choices"] == {"1": "habitat"}
+    assert data["day_choices"] == {"1": "habitat", "4": "beacon"}
 
 
 def test_explicit_path_beats_the_default(tmp_path, monkeypatch) -> None:
@@ -112,7 +120,7 @@ def test_v3_save_migrates_to_default_workshop_profile(tmp_path) -> None:
         "day_choices": {"1": "habitat", "2": "registry"},
     }), encoding="utf-8")
     data = save_mod.load(str(path))
-    assert data["version"] == save_mod.SAVE_VERSION == 4
+    assert data["version"] == save_mod.SAVE_VERSION == 5
     assert data["unlocked"] == 9
     assert data["best_score"] == 4321
     assert data["best_shards"] == 11

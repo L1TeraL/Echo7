@@ -255,18 +255,32 @@ class Starfield:
                 c[1] = random.uniform(-30, 40)
                 c[2] = 0.0
 
-    def draw(self, surf: pygame.Surface, t: float = 0.0) -> None:
+    def draw(self, surf: pygame.Surface, t: float = 0.0, frame=None) -> None:
+        """Draw the parallax layers.
+
+        ``frame`` may be ``(fw, fh)`` for an extended full-bleed frame: star
+        positions are mapped proportionally onto that larger sky so the
+        starfield continues naturally beyond the safe 640x360 area.
+        """
+        if frame is not None:
+            fw, fh = max(1, int(frame[0])), max(1, int(frame[1]))
+        else:
+            fw, fh = surf.get_size()
+        kx = fw / S.WIDTH
+        ky = fh / S.HEIGHT
         for layer in self.layers:
             size = layer["size"]
             base = layer["color"]
             for x, y, speed, phase, bright in layer["stars"]:
+                sx = int(x * kx)
+                sy = int(y * ky)
                 tw = 0.65 + 0.35 * math.sin(t * 2.2 + phase)
                 col = base if tw > 0.8 else S.STEEL_DARK
                 if bright and size >= 2:
-                    pygame.draw.line(surf, col, (int(x) - 1, int(y)), (int(x) + 1, int(y)))
-                    pygame.draw.line(surf, col, (int(x), int(y) - 1), (int(x), int(y) + 1))
+                    pygame.draw.line(surf, col, (sx - 1, sy), (sx + 1, sy))
+                    pygame.draw.line(surf, col, (sx, sy - 1), (sx, sy + 1))
                 else:
-                    surf.fill(col, (int(x), int(y), size, size))
+                    surf.fill(col, (sx, sy, size, size))
         for x, y, age in self.comets:
             if age < 8.5:
                 trail = 9
@@ -275,10 +289,10 @@ class Starfield:
                     aug = max(0.0, age * 1.2 - i * 0.15)
                     if aug > 1:
                         continue
-                    px = int(x - i * 2)
-                    py = int(y - i * 1.2)
+                    px = int((x - i * 2) * kx)
+                    py = int((y - i * 1.2) * ky)
                     col = S.STEEL if a > 0.6 else S.STEEL_DARK
-                    if 0 <= px < S.WIDTH and 0 <= py < S.HEIGHT:
+                    if 0 <= px < fw and 0 <= py < fh:
                         surf.fill(col, (px, py, 1, 1))
 
 

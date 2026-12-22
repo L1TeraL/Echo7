@@ -105,7 +105,11 @@ def test_panel_navigation_tabs_rows_wrap_and_remember_rows(app) -> None:
     _key(panel, pygame.K_DOWN)
     assert panel.current_id() == "plasma"
     _key(panel, pygame.K_s)
+    assert panel.current_id() == "beam"
+    _key(panel, pygame.K_s)
     assert panel.current_id() == "impulse"
+    _key(panel, pygame.K_w)
+    assert panel.current_id() == "beam"
     _key(panel, pygame.K_w)
     assert panel.current_id() == "plasma"
     _key(panel, pygame.K_UP)

@@ -1596,6 +1596,178 @@ def build_sky(accent: tuple[int, int, int] = S.NEBULA_A, seed: int = 1,
     return sky
 
 
+@lru_cache(maxsize=32)
+def build_sky_ext(accent: tuple[int, int, int] = S.NEBULA_A, seed: int = 1,
+                  clear_center: bool = False, watch: bool = False,
+                  fw: int = S.WIDTH, fh: int = S.HEIGHT,
+                  ox: int = 0, oy: int = 0) -> pygame.Surface:
+    """Full-bleed version of :func:`build_sky` for the extended frame.
+
+    Uses the same palette, nebula fields, galactic band, knots, stars and sun
+    as the 640x360 sky, evaluated over the whole ``fw x fh`` frame so the
+    safe 640x360 crop and the margins are one continuous image.  The default
+    geometry simply delegates to the original cached 640x360 backdrop.
+    """
+    fw = max(S.WIDTH, int(fw))
+    fh = max(S.HEIGHT, int(fh))
+    ox, oy = int(ox), int(oy)
+    if (fw, fh, ox, oy) == (S.WIDTH, S.HEIGHT, 0, 0):
+        return build_sky(accent, seed, clear_center, watch)
+    lw = max(2, fw // 4)
+    lh = max(2, fh // 4)
+    clouds = _fbm_grid(lw, lh, seed, octaves=5, cells=3)
+    detail = _fbm_grid(lw, lh, seed + 77, octaves=4, cells=5)
+    low = pygame.Surface((lw, lh), 0, 32)
+    accent_mix = max(0.0, min(1.0, accent[2] / 255.0))
+    for y in range(lh):
+        ty = y / (lh - 1)
+        if watch:
+            if ty < 0.55:
+                base = P.mix(P.WATCH_SKY_TOP, P.WATCH_SKY_MID, ty / 0.55)
+            else:
+                base = P.mix(P.WATCH_SKY_MID, P.WATCH_SKY_BOTTOM, (ty - 0.55) / 0.45)
+        elif ty < 0.55:
+            base = P.mix(P.SKY_TOP, P.SKY_MID, ty / 0.55)
+        else:
+            base = P.mix(P.SKY_MID, P.SKY_BOTTOM, (ty - 0.55) / 0.45)
+        for x in range(lw):
+            tx = x / (lw - 1)
+            a = clouds[y][x]
+            b = detail[y][x]
+            band = 1.0 - min(1.0, abs(ty - 0.42 - 0.18 * (tx - 0.5)) * 2.4)
+            mask = _smoothstep((a - 0.22) / 0.52) * (0.30 + 0.70 * band)
+            if watch:
+                hue_sel = _smoothstep((b - 0.48) / 0.10)
+                color = P.mix(P.WATCH_VIOLET, P.WATCH_BLUE, hue_sel)
+                col = P.mix(base, color, mask * 0.58)
+            else:
+                hue_sel = _smoothstep((b - 0.46) / 0.07)
+                color = P.mix(P.NEBULA_VIOLET, P.NEBULA_TEAL, hue_sel)
+                color = P.mix(color, accent, 0.04 + 0.07 * accent_mix)
+                if ty > 0.66:
+                    color = P.mix(color, P.NEBULA_WARM, (ty - 0.66) / 0.34 * 0.55)
+                col = P.mix(base, color, mask * 0.97)
+            dust = _smoothstep((b - 0.56) / 0.30) * band
+            col = P.mix(col, P.DUST, dust * (0.64 if watch else 0.62))
+            low.set_at((x, y), col)
+
+    sky = pygame.transform.smoothscale(low, (fw, fh))
+
+    bayer = ((0, 8, 2, 10), (12, 4, 14, 6), (3, 11, 1, 9), (15, 7, 13, 5))
+    tile = pygame.Surface((4, 4))
+    for ty in range(4):
+        for tx in range(4):
+            v = bayer[ty][tx] // 5
+            tile.set_at((tx, ty), (v, v, min(3, v + 1)))
+    for dy in range(0, fh, 4):
+        for dx in range(0, fw, 4):
+            sky.blit(tile, (dx, dy), special_flags=pygame.BLEND_RGB_ADD)
+
+    band_low = pygame.Surface((lw, lh))
+    band_low.fill((0, 0, 0))
+    for y in range(lh):
+        for x in range(lw):
+            d = abs((y - lh * 0.44) - 0.17 * (x - lw * 0.5))
+            if d < 26:
+                halo = max(0.0, 1.0 - d / 26.0) ** 2.2
+                core = max(0.0, 1.0 - d / 11.0) ** 2.6
+                v = halo * (7 if watch else 15) + (0 if watch else core * 46)
+                if v > 0.5:
+                    if watch:
+                        band_low.set_at(
+                            (x, y),
+                            (min(255, int(v * 0.78)), min(255, int(v * 0.96)), min(255, int(v * 1.24))),
+                        )
+                    else:
+                        band_low.set_at(
+                            (x, y),
+                            (min(255, int(v * 1.14)), min(255, int(v * 1.04)), min(255, int(v))),
+                        )
+    sky.blit(pygame.transform.smoothscale(band_low, (fw, fh)), (0, 0),
+             special_flags=pygame.BLEND_RGB_ADD)
+
+    rng = random.Random(seed + 991)
+    for _ in range(7 if watch else 11):
+        cx = rng.randrange(20, max(21, fw - 20))
+        cy = rng.randrange(30, max(31, fh - 90))
+        radius = rng.randrange(22, 52)
+        if watch:
+            color = rng.choice((P.WATCH_BLUE, P.WATCH_VIOLET))
+            strength = rng.randrange(10, 17)
+        else:
+            color = rng.choice((P.NEBULA_TEAL, P.NEBULA_VIOLET, accent))
+            strength = rng.randrange(26, 48)
+        blit_glow(sky, cx, cy, radius, color, strength)
+    if not watch:
+        for vx, vy, radius in ((112, 58, 46), (506, 206, 58)):
+            blit_glow(sky, ox + vx, oy + vy, radius, P.NEBULA_WARM, 30)
+    if watch:
+        dust_rng = random.Random(seed + 1723)
+        for _ in range(70):
+            x = dust_rng.randrange(6, max(7, fw - 6))
+            y = dust_rng.randrange(26, max(27, fh - 60))
+            v = dust_rng.randrange(70, 125)
+            sky.set_at((x, y), (v, v, min(255, v + dust_rng.randrange(10, 30))))
+        star_rng = random.Random(seed + 2711)
+        for _ in range(5):
+            cx = star_rng.randrange(24, max(25, fw - 24))
+            cy = star_rng.randrange(30, max(31, fh - 76))
+            tint = star_rng.choice(((200, 224, 255), (222, 236, 255), (238, 240, 255)))
+            blit_glow(sky, cx, cy, star_rng.randrange(8, 12), tint, star_rng.randrange(92, 118))
+            arm = star_rng.randrange(3, 4)
+            for d in range(1, arm + 1):
+                f = 1.0 - d / (arm + 1.4)
+                col = tuple(int(c * (0.35 + 0.55 * f)) for c in tint)
+                for dx, dy in ((d, 0), (-d, 0), (0, d), (0, -d)):
+                    px, py = cx + dx, cy + dy
+                    if 0 <= px < fw and 0 <= py < fh:
+                        sky.set_at((px, py), col)
+            sky.set_at((cx, cy), (255, 255, 255))
+        return sky
+
+    core_rng = random.Random(seed + 441)
+    for _ in range(7):
+        cx = core_rng.randrange(40, max(41, fw - 40))
+        cy = core_rng.randrange(30, max(31, fh - 110))
+        vx, vy = cx - ox, cy - oy
+        if clear_center and 190 < vx < 450 and vy < 150:
+            continue
+        radius = core_rng.randrange(14, 26)
+        tint = core_rng.choice(((255, 236, 214), (190, 255, 250), (255, 214, 236)))
+        blit_glow(sky, cx, cy, radius, tint, core_rng.randrange(80, 120))
+    flare_rng = random.Random(seed + 1723)
+    for _ in range(7):
+        cx = flare_rng.randrange(60, max(61, fw - 60))
+        cy = flare_rng.randrange(34, max(35, fh - 100))
+        vx, vy = cx - ox, cy - oy
+        if clear_center and 190 < vx < 450 and vy < 155:
+            continue
+        tint = flare_rng.choice(((214, 244, 255), (255, 232, 196), (255, 210, 236)))
+        blit_glow(sky, cx, cy, flare_rng.randrange(34, 48), tint,
+                  flare_rng.randrange(195, 240))
+        arm = flare_rng.randrange(7, 12)
+        for d in range(1, arm + 1):
+            f = 1.0 - d / (arm + 1)
+            col = tuple(int(c * (0.35 + 0.65 * f)) for c in tint)
+            for dx, dy in ((d, 0), (-d, 0), (0, d), (0, -d)):
+                x, y = cx + dx, cy + dy
+                if 0 <= x < fw and 0 <= y < fh:
+                    sky.set_at((x, y), col)
+        sky.fill((255, 255, 255), (cx - 1, cy - 1, 3, 3))
+    sx, sy = ox + 112, oy + 62
+    blit_glow(sky, sx, sy, 64, (255, 224, 184), 170)
+    blit_glow(sky, sx, sy, 32, (255, 244, 226), 160)
+    pygame.draw.circle(sky, (255, 250, 236), (sx, sy), 9)
+    pygame.draw.circle(sky, (255, 255, 250), (sx, sy), 6)
+    for d in range(1, 30):
+        f = 1.0 - d / 31.0
+        col = (int(255 * (0.28 + 0.72 * f)), int(232 * (0.28 + 0.72 * f)), int(192 * (0.28 + 0.72 * f)))
+        for px, py in ((sx - d, sy), (sx + d, sy), (sx, sy - d), (sx, sy + d)):
+            if 0 <= px < fw and 0 <= py < fh:
+                sky.set_at((px, py), col)
+    return sky
+
+
 # ---------------------------------------------------------------------------
 # Shared planet + ring geometry (FR-2)
 # ---------------------------------------------------------------------------
@@ -1913,11 +2085,20 @@ def build_hero_planet(radius: int = 46) -> pygame.Surface:
 
     return surf
 
-def build_colony() -> pygame.Surface:
+def build_colony(width: int | None = None, cx: int | None = None,
+                 extra_h: int = 0) -> pygame.Surface:
     """Silhouette of the colony at the bottom edge, with lights, domes and
     a lit docking gantry.  All landmarks scale with the canvas width so the
-    skyline keeps its old proportions at 640x360."""
+    skyline keeps its old proportions at 640x360.
+
+    ``width``/``cx``/``extra_h`` let the fullscreen frame build a wider
+    colony strip (beacon anchored to the safe centre) that continues the
+    same skyline into the window margins and below the safe area.
+    """
     k = S.WORLD_SCALE
+    width = S.WIDTH if width is None else max(1, int(width))
+    cx = width // 2 if cx is None else int(cx)
+    extra_h = max(0, int(extra_h))
     def sx(v):
         return int(round(v * k))
     def sr(v):
@@ -1926,38 +2107,73 @@ def build_colony() -> pygame.Surface:
     base_ground = 17
     h = max(base_h, sr(base_h))
     ground = sr(base_ground)
-    surf = _new(S.WIDTH, h)
-    # distant ridge / antenna forest behind the ground line
-    for rx, rh, rw in ((16, 3, 22), (72, 4, 22), (150, 2, 22), (228, 4, 22), (312, 3, 22), (360, 5, 22)):
-        pygame.draw.rect(surf, S.DEEP, (sx(rx), ground - sr(rh), sx(rw), sr(rh)))
-    pygame.draw.rect(surf, S.VOID, (0, ground, S.WIDTH, h - ground))
-    pygame.draw.line(surf, S.AMBER_DIM, (0, ground), (S.WIDTH, ground))
-    # domes with inner ribs and a rim highlight
-    for cx, r in ((44, 11), (92, 7), (300, 13), (344, 8), (262, 6)):
-        cx, r = sx(cx), sr(r)
-        pygame.draw.circle(surf, S.VOID, (cx, ground), r)
-        pygame.draw.circle(surf, S.STEEL_DARK, (cx, ground), r, 1)
-        pygame.draw.arc(surf, S.AMBER_DIM, (cx - r, ground - r, r * 2, r * 2), 0.25, math.pi - 0.25, 1)
-        pygame.draw.arc(surf, S.STEEL_DARK, (cx - r + 2, ground - r + 2, r * 2 - 4, r * 2 - 4), 0.6, 2.4, 1)
-        if r >= 8:
-            pygame.draw.line(surf, S.STEEL_DARK, (cx, ground - r + 1), (cx, ground - 2), 1)
-            pygame.draw.line(surf, S.STEEL_DARK, (cx - r + 3, ground - 3), (cx + r - 3, ground - 3), 1)
+    surf = _new(width, h + extra_h)
+    old_cx = S.WIDTH // 2
+
+    def px(v):
+        """Map a legacy 640-space landmark x onto the centred colony strip."""
+        return cx + int(round((sx(v) - old_cx)))
+
+    # distant ridge / antenna forest behind the ground line; only when the
+    # strip is wider than the safe canvas does the ridge tile into the margins.
+    ridge = ((16, 3, 22), (72, 4, 22), (150, 2, 22), (228, 4, 22), (312, 3, 22), (360, 5, 22))
+    if width == S.WIDTH:
+        for rx, rh, rw in ridge:
+            pygame.draw.rect(surf, S.DEEP, (px(rx), ground - sr(rh), sx(rw), sr(rh)))
+    else:
+        period = int(round(120 * k))
+        for rx, rh, rw in ridge:
+            x0 = px(rx)
+            j = -3
+            while True:
+                xx = x0 + j * period
+                if xx >= width:
+                    break
+                if xx + sx(rw) > 0:
+                    pygame.draw.rect(surf, S.DEEP, (xx, ground - sr(rh), sx(rw), sr(rh)))
+                j += 1
+    pygame.draw.rect(surf, S.VOID, (0, ground, width, h + extra_h - ground))
+    pygame.draw.line(surf, S.AMBER_DIM, (0, ground), (width, ground))
+    # domes with inner ribs and a rim highlight; extra domes in the margins.
+    domes = [(44, 11), (92, 7), (300, 13), (344, 8), (262, 6)]
+    if width > S.WIDTH:
+        domes = [(-110, 9), (-48, 6), (384, 10), (424, 6)] + domes
+    for vx, r in domes:
+        x, rr = px(vx), sr(r)
+        if x + rr < 0 or x - rr > width:
+            continue
+        pygame.draw.circle(surf, S.VOID, (x, ground), rr)
+        pygame.draw.circle(surf, S.STEEL_DARK, (x, ground), rr, 1)
+        pygame.draw.arc(surf, S.AMBER_DIM, (x - rr, ground - rr, rr * 2, rr * 2), 0.25, math.pi - 0.25, 1)
+        pygame.draw.arc(surf, S.STEEL_DARK, (x - rr + 2, ground - rr + 2, rr * 2 - 4, rr * 2 - 4), 0.6, 2.4, 1)
+        if rr >= 8:
+            pygame.draw.line(surf, S.STEEL_DARK, (x, ground - rr + 1), (x, ground - 2), 1)
+            pygame.draw.line(surf, S.STEEL_DARK, (x - rr + 3, ground - 3), (x + rr - 3, ground - 3), 1)
     # habitat blocks with window strips
-    for bx, bw, bh in ((128, 18, 8), (214, 12, 6), (270, 9, 5)):
-        bx, bw, bh = sx(bx), sx(bw), sr(bh)
-        pygame.draw.rect(surf, S.VOID, (bx, ground - bh, bw, bh))
-        pygame.draw.rect(surf, S.STEEL_DARK, (bx, ground - bh, bw, bh), 1)
-        for wx in range(bx + 3, bx + bw - 2, 4):
-            surf.set_at((wx, ground - bh + 3), S.AMBER_DIM)
+    blocks = [(128, 18, 8), (214, 12, 6), (270, 9, 5)]
+    if width > S.WIDTH:
+        blocks = [(8, 14, 7), (54, 10, 5), (348, 16, 9), (396, 10, 5)] + blocks
+    for bx, bw, bh in blocks:
+        x0, ww, hh = px(bx), sx(bw), sr(bh)
+        if x0 + ww < 0 or x0 > width:
+            continue
+        pygame.draw.rect(surf, S.VOID, (x0, ground - hh, ww, hh))
+        pygame.draw.rect(surf, S.STEEL_DARK, (x0, ground - hh, ww, hh), 1)
+        for wx in range(x0 + 3, x0 + ww - 2, 4):
+            surf.set_at((wx, ground - hh + 3), S.AMBER_DIM)
     # antennae
-    for ax, ah in ((120, 12), (196, 9), (238, 14), (326, 11)):
-        ax, ah = sx(ax), sr(ah)
-        pygame.draw.line(surf, S.STEEL_DARK, (ax, ground - 1), (ax, ground - 1 - ah), 1)
-        pygame.draw.circle(surf, S.CYAN_DIM, (ax, ground - 1 - ah), 1)
-        if ax in (sx(120), sx(326)):
-            pygame.draw.line(surf, S.STEEL_DARK, (ax - 2, ground - 5), (ax, ground - 7), 1)
-    # beacon tower (centre of the canvas) with buttresses and core
-    cx = S.WIDTH // 2
+    ants = [(120, 12), (196, 9), (238, 14), (326, 11)]
+    if width > S.WIDTH:
+        ants = [(32, 10), (372, 12), (410, 8)] + ants
+    for ax, ah in ants:
+        x0, hh = px(ax), sr(ah)
+        if not (-2 <= x0 <= width + 2):
+            continue
+        pygame.draw.line(surf, S.STEEL_DARK, (x0, ground - 1), (x0, ground - 1 - hh), 1)
+        pygame.draw.circle(surf, S.CYAN_DIM, (x0, ground - 1 - hh), 1)
+        if ax in (120, 326, 32, 372):
+            pygame.draw.line(surf, S.STEEL_DARK, (x0 - 2, ground - 5), (x0, ground - 7), 1)
+    # beacon tower (centre of the safe canvas) with buttresses and core
     tower = [(cx - 11, ground), (cx - 8, 0), (cx + 8, 0), (cx + 11, ground)]
     pygame.draw.polygon(surf, S.VOID, tower)
     pygame.draw.line(surf, S.STEEL_DARK, (cx - 8, 1), (cx - 11, ground - 1), 1)
@@ -1967,21 +2183,32 @@ def build_colony() -> pygame.Surface:
     for ty in (sr(6), sr(11), sr(15)):
         pygame.draw.line(surf, S.STEEL_DARK, (cx - 5, ty), (cx + 5, ty), 1)
     # docking gantry arm
-    pygame.draw.line(surf, S.STEEL_DARK, (sx(304), ground - sr(13)), (sx(322), ground - sr(13)), 2)
-    pygame.draw.line(surf, S.STEEL_DARK, (sx(318), ground - sr(13)), (sx(318), ground - sr(5)), 1)
-    surf.set_at((min(S.WIDTH - 1, sx(322)), ground - sr(14)), S.RED)
-    # window lights (density grows with the larger bottom strip)
+    pygame.draw.line(surf, S.STEEL_DARK, (px(304), ground - sr(13)), (px(322), ground - sr(13)), 2)
+    pygame.draw.line(surf, S.STEEL_DARK, (px(318), ground - sr(13)), (px(318), ground - sr(5)), 1)
+    surf.set_at((min(width - 1, px(322)), ground - sr(14)), S.RED)
+    # window lights across the whole strip (density follows the width)
     rng = random.Random(12)
-    for _ in range(140):
-        x = rng.randrange(8, max(9, S.WIDTH - 8))
-        y = rng.randrange(min(h - 1, ground + 1), h)
+    for _ in range(int(140 * width / S.WIDTH)):
+        x = rng.randrange(8, max(9, width - 8))
+        y = rng.randrange(min(h + extra_h - 1, ground + 1), h + extra_h)
         col = rng.choice((S.AMBER_DIM, S.AMBER, S.CYAN_DIM, S.STEEL_DARK))
         surf.set_at((x, y), col)
     # perimeter lamps
-    for lx in range(sx(18), S.WIDTH, max(1, sx(36))):
-        surf.set_at((lx, ground), S.AMBER)
+    step = max(1, int(round(36 * k)))
+    if width == S.WIDTH:
+        for lx in range(sx(18), width, step):
+            surf.set_at((lx, ground), S.AMBER)
+    else:
+        # Keep the safe-area lamp phase (30 px at 640) and continue it across
+        # both extended margins.
+        shift = cx - S.WIDTH // 2
+        first = sx(18) + shift
+        while first - step >= 0:
+            first -= step
+        for lx in range(first, width, step):
+            if 0 <= lx < width:
+                surf.set_at((lx, ground), S.AMBER)
     return surf
-
 
 def build_orbital_station(accent: tuple[int, int, int] = S.CYAN) -> pygame.Surface:
     """Distant orbital relay drifting behind the playfield.
@@ -2207,6 +2434,72 @@ def draw_foreground(surf: pygame.Surface, t: float, parallax: float = 0.0,
         fg = fg.copy()
         fg.set_alpha(int(255 * max(0.0, min(1.0, alpha_scale))))
     surf.blit(fg, (ox, oy))
+
+
+
+@lru_cache(maxsize=16)
+def build_foreground_ext(fw: int, fh: int, ox: int = 0, oy: int = 0) -> pygame.Surface:
+    """Full-bleed foreground silhouette hugging the extended frame corners.
+
+    Reuses the original hand-drawn gantry (left) and hull spar (right)
+    sprites at the outer window corners, so enlarging the window never
+    stretches the artwork or leaves a rectangular seam at the safe edge.
+    """
+    base = build_foreground()
+    surf = _new(fw, fh)
+    bottom = fh - base.get_height()
+    left = base.subsurface((0, 0, 150, base.get_height()))
+    right = base.subsurface((base.get_width() - 160, 0, 160, base.get_height()))
+    surf.blit(left, (0, bottom))
+    surf.blit(right, (fw - 160, bottom))
+    # Small foreground dust specks near the outer frame corners.
+    rng = random.Random(909)
+    ink = (*P.VOID[0], 240)
+    for _ in range(26):
+        if rng.random() < 0.5:
+            x = rng.randrange(0, max(1, min(90, fw)))
+        else:
+            x = rng.randrange(max(0, fw - 90), fw)
+        y = rng.randrange(max(0, fh - 110), fh)
+        r = rng.choice((1, 1, 2))
+        surf.fill(ink, (x, y, r, r))
+    return surf
+
+
+def draw_foreground_ext(surf: pygame.Surface, t: float, fw: int, fh: int,
+                        ox: int = 0, oy: int = 0, alpha_scale: float = 1.0) -> None:
+    fg = build_foreground_ext(fw, fh, ox, oy)
+    sway = int(math.sin(t * 0.23) * 1.5)
+    oyw = int(math.sin(t * 0.31) * 1.0)
+    if alpha_scale < 0.999:
+        fg = fg.copy()
+        fg.set_alpha(int(255 * max(0.0, min(1.0, alpha_scale))))
+    surf.blit(fg, (sway, oyw))
+
+
+def build_beam_ext(height: int) -> pygame.Surface:
+    """Beacon shaft matching :func:`build_beam` over an arbitrary height."""
+    height = max(1, int(height))
+    if height == S.HEIGHT:
+        return build_beam()
+    w = 54
+    surf = _new(w, height)
+    for y in range(height):
+        t = min(1.0, max(0.0, y / max(1, S.HEIGHT - 1)))
+        base_alpha = 10 + 64 * t
+        for x in range(w):
+            d = abs(x - w / 2) / (w / 2)
+            a = int(base_alpha * (1 - d) ** 2.6)
+            if a > 0:
+                surf.set_at((x, y), (*S.AMBER, a))
+    for y in range(height):
+        f = min(1.0, y / max(1, S.HEIGHT - 1))
+        a = int(26 + 128 * f)
+        pygame.draw.line(surf, (*S.AMBER_HOT, a), (w // 2 - 1, y), (w // 2 + 1, y))
+        if y > height // 3:
+            t2 = (y - height / 3) / max(1.0, 2 * height / 3)
+            surf.set_at((w // 2, y), (255, 252, 240, int(60 + 150 * t2)))
+    return surf
 
 
 @lru_cache(maxsize=8)

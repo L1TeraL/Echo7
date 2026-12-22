@@ -37,15 +37,37 @@ MAX_ARENA_ROCKS = S.MAX_ARENA_ROCKS
 MAX_ARENA_RAYS = S.MAX_ARENA_RAYS
 PLAYER_ARENA_MARGIN = S.PLAYER_ARENA_MARGIN
 
-# Safe framing margins (screen px) used by the adaptive zoom.
-_MARGIN_X = 40.0
-_MARGIN_TOP = 56.0
-_MARGIN_BOTTOM = 38.0
+# Ship footprint in world pixels: the 360-degree aimed interceptor fits a
+# 51x51 box at its widest rotation.  The camera and the movement clamp both
+# use this half-size so the whole hull (not just its centre point) stays
+# clear of the HUD and inside the visible viewport.
+PLAYER_SHIP_HALF = 26.0
+# Screen-space HUD safety bands (canvas pixels).  The top band clears the
+# hull/colony plate, the boss bar and the weapon plate (bottom edge y=64);
+# the bottom band clears the radio ticker and the bottom shade; the side
+# padding keeps the hull inside the viewport when the camera is clamped.
+HUD_SAFE_TOP = 66.0
+HUD_SAFE_BOTTOM = 28.0
+HUD_SAFE_SIDE = 8.0
+
+# Legacy aliases kept for callers/tests that inspect the framing margins.
+_MARGIN_X = HUD_SAFE_SIDE
+_MARGIN_TOP = HUD_SAFE_TOP
+_MARGIN_BOTTOM = HUD_SAFE_BOTTOM
 _FULL_ARENA = pygame.Rect(0, 0, ARENA_W, ARENA_H)
 
 
 class ArenaCamera:
-    """Smooth follow camera with world/screen conversion and safe framing."""
+    """Smooth ship-following arena camera with HUD-aware safe framing.
+
+    During the boss fight the camera tracks the player's ship over the whole
+    arena with a small velocity lead; the boss stays reachable through the
+    adaptive zoom and the off-screen pointer.  The desired centre is clamped
+    to the arena bounds *before* smoothing, so approaching a wall decelerates
+    exponentially and stops at the edge without ever revealing the void
+    outside the map.  A pure screen-space safety box accounts for the HUD
+    bands and the rotated ship hull so the ship never slides under a plate.
+    """
 
     def __init__(self, center=None, zoom: float = ARENA_ZOOM_BASE):
         self.center = pygame.Vector2(center if center is not None else ARENA_ANCHOR)
@@ -62,39 +84,83 @@ class ArenaCamera:
     def view_h(self) -> float:
         return S.HEIGHT / self.zoom
 
-    def _clamp_center(self) -> None:
-        r = self._bounds
-        hw = self.view_w * 0.5
-        hh = self.view_h * 0.5
-        min_x = r.left + hw
-        max_x = r.right - hw
-        min_y = r.top + hh
-        max_y = r.bottom - hh
+    def _clamp_point(self, point: pygame.Vector2, zoom: float,
+                     bounds: pygame.Rect | None = None) -> pygame.Vector2:
+        """Clamp a camera centre so the zoomed viewport stays in ``bounds``."""
+        r = self._bounds if bounds is None else bounds
+        z = max(0.05, float(zoom))
+        hw = S.WIDTH / z * 0.5
+        hh = S.HEIGHT / z * 0.5
+        px, py = float(point[0]), float(point[1])
+        min_x, max_x = r.left + hw, r.right - hw
         if min_x > max_x:
-            self.center.x = r.centerx
+            px = r.centerx
         else:
-            self.center.x = max(min_x, min(max_x, self.center.x))
+            px = max(min_x, min(max_x, px))
+        min_y, max_y = r.top + hh, r.bottom - hh
         if min_y > max_y:
-            self.center.y = r.centery
+            py = r.centery
         else:
-            self.center.y = max(min_y, min(max_y, self.center.y))
+            py = max(min_y, min(max_y, py))
+        return pygame.Vector2(px, py)
+
+    def _clamp_center(self) -> None:
+        self.center = self._clamp_point(self.center, self.zoom)
+
+    def safe_screen_rect(self, zoom: float | None = None) -> pygame.Rect:
+        """Screen-space box the ship's centre must stay inside (HUD-safe)."""
+        z = max(0.05, float(self.zoom if zoom is None else zoom))
+        half = PLAYER_SHIP_HALF * z
+        left = HUD_SAFE_SIDE + half
+        top = HUD_SAFE_TOP + half
+        right = S.WIDTH - HUD_SAFE_SIDE - half
+        bottom = S.HEIGHT - HUD_SAFE_BOTTOM - half
+        if right < left:
+            left = right = S.WIDTH * 0.5
+        if bottom < top:
+            top = bottom = S.HEIGHT * 0.5
+        return pygame.Rect(int(math.ceil(left)), int(math.ceil(top)),
+                           max(1, int(math.floor(right)) - int(math.ceil(left))),
+                           max(1, int(math.floor(bottom)) - int(math.ceil(top))))
+
+    def player_bounds(self, zoom: float | None = None,
+                      bounds: pygame.Rect | None = None) -> pygame.Rect:
+        """Movement rectangle that keeps the hull HUD-safe even at the walls.
+
+        When the camera is clamped to a map edge the ship's screen distance
+        from that edge equals its world distance from the edge times zoom.
+        The inset below is the exact minimum needed for the hull half-size
+        plus the HUD safety band at the given zoom, so the interior of the
+        arena remains completely unrestricted.
+        """
+        r = self._bounds if bounds is None else pygame.Rect(bounds)
+        z = max(0.05, float(self.zoom if zoom is None else zoom))
+        left = r.left + PLAYER_SHIP_HALF + HUD_SAFE_SIDE / z
+        right = r.right - PLAYER_SHIP_HALF - HUD_SAFE_SIDE / z
+        top = r.top + PLAYER_SHIP_HALF + HUD_SAFE_TOP / z
+        bottom = r.bottom - PLAYER_SHIP_HALF - HUD_SAFE_BOTTOM / z
+        if right < left:
+            left = right = r.centerx
+        if bottom < top:
+            top = bottom = r.centery
+        return pygame.Rect(int(math.ceil(left)), int(math.ceil(top)),
+                           max(0, int(math.floor(right)) - int(math.ceil(left))),
+                           max(0, int(math.floor(bottom)) - int(math.ceil(top))))
 
     def _keep_player_in_view(self, center: pygame.Vector2, player: pygame.Vector2,
                              zoom: float) -> pygame.Vector2:
-        """Bias a camera centre so the player ship never leaves the viewport.
+        """Bias a camera centre so the hull never enters a HUD band.
 
-        The weighted boss/player midpoint can lag far behind when the player
-        uses the expanded arena to circle or retreat; clamping the centre to a
-        safe box around the player keeps flying readable while the boss still
-        gets framed whenever it is within reach.  Pure function of its inputs
-        (no dt), so camera smoothing stays frame-rate independent.
+        Pure function of its inputs (no dt), so camera smoothing stays
+        frame-rate independent.
         """
-        zoom = max(0.05, float(zoom))
-        rx = max(1.0, (S.WIDTH * 0.5 - _MARGIN_X) / zoom)
-        top = max(1.0, (S.HEIGHT * 0.5 - _MARGIN_TOP) / zoom)
-        bottom = max(1.0, (S.HEIGHT * 0.5 - _MARGIN_BOTTOM) / zoom)
-        cx = max(player.x - rx, min(player.x + rx, center.x))
-        cy = max(player.y - bottom, min(player.y + top, center.y))
+        z = max(0.05, float(zoom))
+        half = PLAYER_SHIP_HALF
+        room_x = max(1.0, (S.WIDTH * 0.5 - HUD_SAFE_SIDE) / z - half)
+        room_top = max(1.0, (S.HEIGHT * 0.5 - HUD_SAFE_TOP) / z - half)
+        room_bottom = max(1.0, (S.HEIGHT * 0.5 - HUD_SAFE_BOTTOM) / z - half)
+        cx = max(player.x - room_x, min(player.x + room_x, center.x))
+        cy = max(player.y - room_bottom, min(player.y + room_top, center.y))
         return pygame.Vector2(cx, cy)
 
     def view_rect(self) -> pygame.Rect:
@@ -137,6 +203,7 @@ class ArenaCamera:
             "view_rect": self.view_rect(),
             "view_w": self.view_w,
             "view_h": self.view_h,
+            "safe_screen": self.safe_screen_rect(),
         }
 
     # -- control --------------------------------------------------------
@@ -163,6 +230,24 @@ class ArenaCamera:
             self.center = pygame.Vector2(ARENA_ANCHOR)
         self._clamp_center()
 
+    def _raw_target(self, player: pygame.Vector2, vel: pygame.Vector2,
+                    boss: pygame.Vector2, mode: str) -> pygame.Vector2:
+        lead = vel * S.ARENA_LEAD_FACTOR
+        if lead.length_squared() > S.ARENA_LEAD_MAX ** 2:
+            lead.scale_to_length(S.ARENA_LEAD_MAX)
+        if mode == "fight":
+            # Ship-following camera: the player's ship is the anchor; only a
+            # capped velocity lead looks ahead along the flight path.
+            return player + lead
+        # The transition shot and the death spectacle keep the boss and ship
+        # in one composition; the ship safety box below still protects the
+        # hull from slipping under the HUD.
+        return (
+            boss * S.ARENA_CENTER_WEIGHT_BOSS
+            + player * S.ARENA_CENTER_WEIGHT_PLAYER
+            + lead
+        )
+
     def _target_zoom(self, player: pygame.Vector2, boss: pygame.Vector2,
                      center: pygame.Vector2, mode: str) -> float:
         if mode == "transition":
@@ -173,15 +258,28 @@ class ArenaCamera:
         for p in (player, boss):
             dx = abs(p.x - center.x)
             if dx > 1e-6:
-                zoom = min(zoom, (S.WIDTH * 0.5 - _MARGIN_X) / dx)
+                zoom = min(zoom, (S.WIDTH * 0.5 - HUD_SAFE_SIDE) / dx)
             dy = p.y - center.y
             if dy < 0:
-                avail = S.HEIGHT * 0.5 - _MARGIN_TOP
+                avail = S.HEIGHT * 0.5 - HUD_SAFE_TOP
             else:
-                avail = S.HEIGHT * 0.5 - _MARGIN_BOTTOM
+                avail = S.HEIGHT * 0.5 - HUD_SAFE_BOTTOM
             if abs(dy) > 1e-6:
                 zoom = min(zoom, avail / abs(dy))
         return max(ARENA_ZOOM_MIN, min(ARENA_ZOOM_BASE, zoom))
+
+    def desired_center(self, player_pos, player_vel=None, boss_pos=None,
+                       bounds=None, mode: str = "fight",
+                       zoom: float | None = None) -> pygame.Vector2:
+        """Final camera centre target for the given state (no smoothing)."""
+        player = pygame.Vector2(player_pos)
+        boss = pygame.Vector2(boss_pos if boss_pos is not None else ARENA_ANCHOR)
+        vel = pygame.Vector2(player_vel) if player_vel is not None else pygame.Vector2()
+        r = self._bounds if bounds is None else pygame.Rect(bounds)
+        raw = self._raw_target(player, vel, boss, mode)
+        z = float(zoom) if zoom is not None else self._target_zoom(player, boss, raw, mode)
+        centered = self._keep_player_in_view(raw, player, z)
+        return self._clamp_point(centered, z, r)
 
     def update(self, dt: float, player_pos, player_vel, boss_pos,
                bounds=None, mode: str = "fight") -> None:
@@ -193,22 +291,10 @@ class ArenaCamera:
         boss = pygame.Vector2(boss_pos if boss_pos is not None else ARENA_ANCHOR)
         vel = pygame.Vector2(player_vel)
 
-        lead = vel * S.ARENA_LEAD_FACTOR
-        if lead.length_squared() > S.ARENA_LEAD_MAX ** 2:
-            lead.scale_to_length(S.ARENA_LEAD_MAX)
-        target_center = (
-            boss * S.ARENA_CENTER_WEIGHT_BOSS
-            + player * S.ARENA_CENTER_WEIGHT_PLAYER
-            + lead
-        )
-        target_zoom = self._target_zoom(player, boss, target_center, mode)
-        target_center = self._keep_player_in_view(target_center, player, target_zoom)
+        raw = self._raw_target(player, vel, boss, mode)
+        target_zoom = self._target_zoom(player, boss, raw, mode)
 
-        # Exponential smoothing is frame-rate independent; the zoom rate cap
-        # keeps large changes from popping while still composing by dt.
-        a_center = 1.0 - math.exp(-S.ARENA_CENTER_K * dt)
-        self.center += (target_center - self.center) * a_center
-
+        # Zoom smoothing with the existing frame-rate independent rate cap.
         a_zoom = 1.0 - math.exp(-S.ARENA_ZOOM_K * dt)
         dz = (target_zoom - self.zoom) * a_zoom
         if mode == "transition":
@@ -223,12 +309,25 @@ class ArenaCamera:
         new_zoom = self.zoom + dz
         new_zoom = max(ARENA_ZOOM_MIN, new_zoom)
         if mode == "transition":
-            pass
+            new_zoom = max(ARENA_ZOOM_MIN, new_zoom)
         elif mode == "dying":
             new_zoom = min(ARENA_ZOOM_MAX, new_zoom)
         else:
             new_zoom = min(ARENA_ZOOM_BASE, new_zoom)
+        # Never zoom out while the ship would leave the HUD-safe box at the
+        # wall it is hugging: hold the current zoom until it moves inward.
+        if new_zoom < self.zoom and not self.player_bounds(new_zoom).inflate(2, 2).collidepoint(player):
+            new_zoom = self.zoom
         self.zoom = new_zoom
+
+        # Clamp the target to the arena bounds *before* smoothing so a wall
+        # acts as a soft stop: the camera decelerates exponentially onto the
+        # boundary instead of hitting it at speed.
+        target_center = self._keep_player_in_view(raw, player, self.zoom)
+        target_center = self._clamp_point(target_center, self.zoom)
+
+        a_center = 1.0 - math.exp(-S.ARENA_CENTER_K * dt)
+        self.center += (target_center - self.center) * a_center
         self._clamp_center()
 
 

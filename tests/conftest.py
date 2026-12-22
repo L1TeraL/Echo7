@@ -28,19 +28,77 @@ class SilentAudio:
 
     enabled = False
     muted = True
+    paused = False
     current_track = None
+    current_ambience = None
+
+    def __init__(self, *args, **kwargs) -> None:
+        # Mutable state so title/settings tests can flip mute without audio.
+        self.muted = True
+        self.paused = False
+        self.current_track = None
+        self.current_ambience = None
+        self.calls: list[tuple] = []
 
     def play(self, name: str, volume: float = 0.55) -> None:
-        pass
+        self.calls.append(("play", name, volume))
 
-    def music(self, name: str) -> None:
-        pass
+    def music(self, name: str, fade_ms: int = 350) -> None:
+        self.calls.append(("music", name))
+        self.current_track = name
 
-    def stop_music(self) -> None:
-        pass
+    def ambience(self, name: str, fade_ms: int = 450) -> None:
+        self.calls.append(("ambience", name))
+        self.current_ambience = name
+
+    def stop_ambience(self, fade_ms: int = 350) -> None:
+        self.current_ambience = None
+
+    def stop_music(self, fade_ms: int = 400) -> None:
+        self.current_track = None
 
     def toggle_mute(self) -> bool:
+        self.muted = not self.muted
         return self.muted
+
+    def set_paused(self, paused: bool) -> None:
+        self.paused = bool(paused)
+
+    def set_duck(self, source: str, active: bool) -> None:
+        pass
+
+    def scene_change(self) -> None:
+        self.paused = False
+
+    def update(self, dt: float) -> None:
+        pass
+
+    def clear_radio(self) -> None:
+        pass
+
+    def radio_cue(self, text: str, who: str = "sova", hold: float = 2.2) -> None:
+        pass
+
+    def cue_dialogue_line(self, text: str, portrait: str) -> bool:
+        return False
+
+    def cue_archive_line(self, text: str) -> bool:
+        return False
+
+    def stop_voice(self) -> None:
+        pass
+
+    def voice_active(self) -> bool:
+        return False
+
+    def play_comm(self, name: str, volume: float = 0.5) -> None:
+        pass
+
+    def preview_play(self, name: str, volume: float = 0.2) -> None:
+        pass
+
+    def stop_preview(self) -> None:
+        pass
 
 
 @pytest.fixture()

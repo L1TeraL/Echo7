@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import random
 
@@ -185,6 +186,21 @@ class App:
         self.window = self._make_window()
         self.view_rect = pygame.Rect(0, 0, self.window.get_width(), self.window.get_height())
         self.view_scale = 1.0
+        # Full-bleed frame pipeline: the 640x360 ``canvas`` stays the
+        # gameplay/input space, while scenes also paint a continuous extended
+        # backdrop on a larger logical ``frame`` surface (fw x fh) with the
+        # canvas centred at ``frame_origin``.  The whole frame is scaled to
+        # the window, so non-16:9 windows show extended artwork instead of
+        # black bars or stretched edges.
+        self.frame: pygame.Surface | None = None
+        self.frame_size = (S.WIDTH, S.HEIGHT)
+        self.frame_origin = (0, 0)
+        self._frame_ctx = None
+        self._canvas_ctx = None
+        self._frame_geom = None
+        self._grade_cache: dict = {}
+        self._vignette_cache: dict = {}
+        self._grain_cache: dict = {}
         self._sync_view_rect()
         # Explicit 32-bit depth without SRCALPHA: on macOS a plain Surface can
         # pick up an alpha channel whose value stays 0, which turns every blit
@@ -286,17 +302,57 @@ class App:
         oy = (h - view_h) // 2
         return ox, oy, view_w, view_h, scale
 
+    def _frame_geometry(self, w: int, h: int):
+        """Logical frame size, safe origin and physical safe rect.
+
+        Returns ``(scale, fw, fh, ox, oy, view_rect)``.  The frame keeps the
+        game's pixel scale from :meth:`_compute_view`; extra logical rows and
+        columns are added symmetrically around the 640x360 safe area (in even
+        steps) so the frame maps cleanly onto the full window.
+        """
+        _, _, _, _, scale = self._compute_view(w, h)
+        if scale <= 0:
+            scale = 1.0
+        extra_w = max(0.0, w / scale - S.WIDTH) / 2.0
+        extra_h = max(0.0, h / scale - S.HEIGHT) / 2.0
+        ex = int(math.ceil(extra_w - 1e-6)) if extra_w > 1e-6 else 0
+        ey = int(math.ceil(extra_h - 1e-6)) if extra_h > 1e-6 else 0
+        fw = S.WIDTH + 2 * ex
+        fh = S.HEIGHT + 2 * ey
+        ox, oy = ex, ey
+        sx = w / fw
+        sy = h / fh
+        rx = ox * sx
+        ry = oy * sy
+        rw = S.WIDTH * sx
+        rh = S.HEIGHT * sy
+        x = int(round(rx))
+        y = int(round(ry))
+        vw = max(1, int(round(rw)))
+        vh = max(1, int(round(rh)))
+        vw = min(vw, max(1, w - x))
+        vh = min(vh, max(1, h - y))
+        rect = pygame.Rect(x, y, vw, vh)
+        return scale, fw, fh, ox, oy, rect
+
     def _sync_view_rect(self) -> None:
         w, h = self.window.get_size()
-        ox, oy, view_w, view_h, scale = self._compute_view(w, h)
-        self.view_rect = pygame.Rect(ox, oy, view_w, view_h)
+        scale, fw, fh, ox, oy, rect = self._frame_geometry(w, h)
+        self.view_rect = rect
         self.view_scale = scale
+        self.frame_size = (fw, fh)
+        self.frame_origin = (ox, oy)
+        self._frame_geom = (w, h, scale, fw, fh, ox, oy, rect)
+        if self.frame is None or self.frame.get_size() != (fw, fh):
+            self.frame = pygame.Surface((fw, fh), 0, 32)
+            self._canvas_ctx = None
 
     def window_to_canvas(self, pos) -> tuple[float, float]:
         """Map a window-space point into canvas coordinates.
 
         Coordinates may fall slightly outside the canvas when the cursor is
-        over the edge-fill strip; callers clamp when they need a point inside.
+        over the extended full-bleed frame margin; callers clamp when they
+        need a point inside.
         """
         mx, my = pos[0], pos[1]
         rect = self.view_rect
@@ -410,7 +466,18 @@ class App:
         self.fullscreen = False
 
     # ------------------------------------------------------------------
+    def _audio_tick(self, dt: float) -> None:
+        tick = getattr(self.audio, "update", None)
+        if callable(tick):
+            tick(dt)
+
+    def _audio_scene_change(self) -> None:
+        reset = getattr(self.audio, "scene_change", None)
+        if callable(reset):
+            reset()
+
     def update(self, dt: float) -> None:
+        self._audio_tick(dt)
         if self.fade_dir > 0:
             self.fade = min(1.0, self.fade + dt * 5.0)
             if self.fade >= 1.0 and self._pending is not None:
@@ -420,6 +487,7 @@ class App:
                 self.set_cursor_visible(True)
                 self.scene = factory()
                 self.scene.on_enter()
+                self._canvas_ctx = None
                 self.fade_dir = -1.0
             return
         if self.fade_dir < 0:
@@ -432,95 +500,143 @@ class App:
             if self.toast_t <= 0:
                 del self.toast_t
 
-    def draw(self) -> None:
-        self.scene.draw(self.canvas)
+    def _draw_app_overlays(self, surf: pygame.Surface) -> None:
         if self.fps_visible:
             from . import font
 
-            font.draw(self.canvas, f"{int(self.clock.get_fps())} FPS", S.WIDTH - 4, 2, S.STEEL_MID, 1, "right")
+            font.draw(surf, f"{int(self.clock.get_fps())} FPS", S.WIDTH - 4, 2, S.STEEL_MID, 1, "right")
         if hasattr(self, "toast_t") and self.toast_t > 0:
             from . import font
 
-            font.draw(self.canvas, self.toast, S.WIDTH // 2, S.HEIGHT - 44, S.AMBER, 1, "center", shadow=S.INK)
-        if self.fade > 0:
-            overlay = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
-            overlay.fill((0, 0, 0, int(255 * self.fade)))
-            self.canvas.blit(overlay, (0, 0))
+            font.draw(surf, self.toast, S.WIDTH // 2, S.HEIGHT - 44, S.AMBER, 1, "center", shadow=S.INK)
+
+    def _render_frame(self, ctx) -> bool:
+        """Render a frame-aware scene into ``self.frame`` and its safe canvas.
+
+        Returns ``False`` for legacy scenes that only implement ``draw`` so
+        the caller can fall back to scaling the 640x360 canvas.
+        """
+        scene = self.scene
+        draw_frame = getattr(scene, "draw_frame", None)
+        draw_overlay = getattr(scene, "draw_overlay", None)
+        if not (callable(draw_frame) and callable(draw_overlay)):
+            return False
+        fw, fh, ox, oy = ctx
+        draw_frame(self.frame, (ox, oy))
+        self.canvas.blit(self.frame, (0, 0), (ox, oy, S.WIDTH, S.HEIGHT))
+        draw_overlay(self.canvas)
+        self._draw_app_overlays(self.canvas)
+        self.frame.blit(self.canvas, (ox, oy))
+        return True
+
+    def draw(self) -> None:
+        self._sync_view_rect()
+        ctx = (*self.frame_size, *self.frame_origin)
+        self._frame_ctx = None
+        if not self._render_frame(ctx):
+            self.scene.draw(self.canvas)
+            self._draw_app_overlays(self.canvas)
+        self._canvas_ctx = ctx
+        self._canvas_scene = self.scene
 
     def present(self) -> None:
-        self._postprocess()
+        self._sync_view_rect()
         w, h = self.window.get_size()
-        ox, oy, view_w, view_h, scale = self._compute_view(w, h)
-        self.view_rect = pygame.Rect(ox, oy, view_w, view_h)
-        self.view_scale = scale
-        scaled = pygame.transform.scale(self.canvas, (view_w, view_h))
-        if ox <= 0 and oy <= 0 and view_w == w and view_h == h:
-            self.window.blit(scaled, (0, 0))
+        fw, fh = self.frame_size
+        ox, oy = self.frame_origin
+        ctx = (fw, fh, ox, oy)
+        frame = self.frame
+        scene = self.scene
+        draw_frame = getattr(scene, "draw_frame", None)
+        draw_overlay = getattr(scene, "draw_overlay", None)
+        has_frame = callable(draw_frame) and callable(draw_overlay)
+        if has_frame:
+            if self._canvas_ctx != ctx or getattr(self, "_canvas_scene", None) is not scene:
+                # The canvas was rendered directly (tools/tests) or the window
+                # geometry changed: refresh the full frame and safe canvas so
+                # both always come from the same continuous image.
+                self._render_frame(ctx)
+                self._canvas_ctx = ctx
+                self._canvas_scene = scene
         else:
-            # No unused black bars: continue the outermost scene pixels into
-            # any remaining strip so the picture always fills the window while
-            # the crisp 16:9 view keeps its native proportions and mapping.
-            self.window.fill((0, 0, 0))
-            self.window.blit(scaled, (ox, oy))
-            if oy > 0:
-                top = scaled.subsurface((0, 0, view_w, 1))
-                self.window.blit(pygame.transform.scale(top, (view_w, oy)), (0, 0))
-                bot = scaled.subsurface((0, view_h - 1, view_w, 1))
-                self.window.blit(
-                    pygame.transform.scale(bot, (view_w, max(1, h - oy - view_h))),
-                    (0, oy + view_h),
-                )
-            if ox > 0:
-                left = scaled.subsurface((0, 0, 1, view_h))
-                right = scaled.subsurface((view_w - 1, 0, 1, view_h))
-                self.window.blit(pygame.transform.scale(left, (ox, h)), (0, 0))
-                self.window.blit(
-                    pygame.transform.scale(right, (max(1, w - ox - view_w), h)),
-                    (ox + view_w, 0),
-                )
+            from . import frame as frame_mod
+
+            frame_mod.cover_fill(frame, self.canvas)
+        self._frame_ctx = None
+
+        if self.fade > 0:
+            overlay = pygame.Surface((fw, fh), pygame.SRCALPHA)
+            overlay.fill((0, 0, 0, int(255 * self.fade)))
+            frame.blit(overlay, (0, 0))
+
+        self._postprocess(frame)
+
+        scaled = pygame.transform.scale(frame, (w, h))
+        self.window.blit(scaled, (0, 0))
         if self.scanlines_on:
-            self.window.blit(self._scanlines_for((view_w, view_h)), (ox, oy))
+            self.window.blit(self._scanlines_for((w, h)), (0, 0))
         pygame.display.flip()
 
-    def _postprocess(self) -> None:
+    def _graded_surface(self, target_size: tuple[int, int]) -> tuple[pygame.Surface, pygame.Surface]:
+        """Return grade and vignette scaled to the postprocess target."""
+        if target_size == (S.WIDTH, S.HEIGHT):
+            return self.grade, self.vignette
+        gsig = tuple(self.grade.get_at((0, 0))[:3])
+        vsig = tuple(self.vignette.get_at((0, 0)))
+        gkey = (target_size, gsig)
+        grade = self._grade_cache.get(gkey)
+        if grade is None:
+            grade = pygame.transform.scale(self.grade, target_size)
+            self._grade_cache = {gkey: grade}
+        vkey = (target_size, vsig)
+        vignette = self._vignette_cache.get(vkey)
+        if vignette is None:
+            vignette = pygame.transform.scale(self.vignette, target_size)
+            self._vignette_cache = {vkey: vignette}
+        return grade, vignette
+
+    def _postprocess(self, target: pygame.Surface | None = None) -> None:
         # Tone first, then bloom: the shadow crush runs before the threshold
         # pass, so the glow is added on top of the darkened frame instead of
         # being clipped by it.  Deep blacks stay black, highlights stay hot.
-        settings = getattr(self, "quality", {})
-        self.canvas.blit(self.grade, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+        target = self.canvas if target is None else target
+        grade, vignette = self._graded_surface(target.get_size())
+        target.blit(grade, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
         punch = int(getattr(self.scene, "punch", 0))
         if punch > 0:
-            self.canvas.fill((punch, punch, punch), special_flags=pygame.BLEND_RGB_SUB)
+            target.fill((punch, punch, punch), special_flags=pygame.BLEND_RGB_SUB)
+        settings = getattr(self, "quality", {})
         if settings.get("bloom", True):
-            self._apply_bloom()
+            self._apply_bloom(target)
         if settings.get("chroma", True):
-            self._apply_chroma()
+            self._apply_chroma(target)
         if settings.get("grain", True):
-            self._apply_grain()
-        self.canvas.blit(self.vignette, (0, 0))
+            self._apply_grain(target)
+        target.blit(vignette, (0, 0))
 
-    def _apply_chroma(self) -> None:
+    def _apply_chroma(self, target: pygame.Surface | None = None) -> None:
         """Short RGB-split pulse on heavy impacts (P2 chromatic aberration)."""
+        target = self.canvas if target is None else target
         fx = getattr(self.scene, "fx", None)
         amount = float(getattr(fx, "chroma", 0.0)) if fx is not None else 0.0
         if amount <= 0.02:
             return
         dx = 2 if amount > 0.14 else 1
-        canvas = self.canvas
-        red = canvas.copy()
+        red = target.copy()
         red.fill((255, 0, 0), special_flags=pygame.BLEND_RGB_MULT)
-        green = canvas.copy()
+        green = target.copy()
         green.fill((0, 255, 0), special_flags=pygame.BLEND_RGB_MULT)
-        blue = canvas.copy()
+        blue = target.copy()
         blue.fill((0, 0, 255), special_flags=pygame.BLEND_RGB_MULT)
-        canvas.fill((0, 0, 0))
-        canvas.blit(red, (dx, 0))
-        canvas.blit(green, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
-        canvas.blit(blue, (-dx, 0), special_flags=pygame.BLEND_RGB_ADD)
+        target.fill((0, 0, 0))
+        target.blit(red, (dx, 0))
+        target.blit(green, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+        target.blit(blue, (-dx, 0), special_flags=pygame.BLEND_RGB_ADD)
 
-    def _apply_grain(self) -> None:
-        """Very light scrolling film grain (one tiled additive blit)."""
-        if self._grain_big is None:
+    def _grain_surface(self, size: tuple[int, int]) -> pygame.Surface:
+        key = (int(size[0]), int(size[1]))
+        grain = self._grain_cache.get(key)
+        if grain is None:
             rng = random.Random(1411)
             tile = pygame.Surface((16, 16))
             tile.fill((0, 0, 0))
@@ -528,19 +644,29 @@ class App:
                 x, y = rng.randrange(16), rng.randrange(16)
                 v = rng.choice((3, 4, 5, 6))
                 tile.set_at((x, y), (v, v, v))
-            self._grain_big = pygame.Surface((S.WIDTH + 16, S.HEIGHT + 16))
-            self._grain_big.fill((0, 0, 0))
-            for gy in range(0, S.HEIGHT + 16, 16):
-                for gx in range(0, S.WIDTH + 16, 16):
-                    self._grain_big.blit(tile, (gx, gy))
+            tw, th = key
+            grain = pygame.Surface((tw + 16, th + 16))
+            grain.fill((0, 0, 0))
+            for gy in range(0, th + 16, 16):
+                for gx in range(0, tw + 16, 16):
+                    grain.blit(tile, (gx, gy))
+            self._grain_cache[key] = grain
+        self._grain_big = grain
+        return grain
+
+    def _apply_grain(self, target: pygame.Surface | None = None) -> None:
+        """Very light scrolling film grain (one tiled additive blit)."""
+        target = self.canvas if target is None else target
+        tw, th = target.get_size()
+        grain = self._grain_surface((tw, th))
         self._grain_t = (self._grain_t + 1) % 16
-        self.canvas.blit(
-            self._grain_big, (0, 0),
-            (self._grain_t, (self._grain_t * 3) % 16, S.WIDTH, S.HEIGHT),
+        target.blit(
+            grain, (0, 0),
+            (self._grain_t, (self._grain_t * 3) % 16, tw, th),
             special_flags=pygame.BLEND_RGB_ADD,
         )
 
-    def _apply_bloom(self) -> None:
+    def _apply_bloom(self, target: pygame.Surface | None = None) -> None:
         """Threshold bloom: only pixels brighter than the cutoff glow.
 
         The old version blurred the whole frame, which lifted the blacks and
@@ -548,29 +674,33 @@ class App:
         black while muzzle flashes, engines, stars and HUD accents still bloom.
         Two radii give a tight core plus a soft halo.
         """
+        target = self.canvas if target is None else target
+        tw, th = target.get_size()
         strength = int(getattr(self.scene, "bloom", 58))
         strength = max(0, min(110, strength))
         if strength <= 0:
             return
         threshold = 118
-        bright = self.canvas.copy()
+        bright = target.copy()
         bright.fill((threshold, threshold, threshold), special_flags=pygame.BLEND_RGB_SUB)
         small = pygame.transform.smoothscale(
-            bright, (max(1, S.WIDTH // 3), max(1, S.HEIGHT // 3))
+            bright, (max(1, tw // 3), max(1, th // 3))
         )
-        near = pygame.transform.smoothscale(small, (S.WIDTH, S.HEIGHT))
+        near = pygame.transform.smoothscale(small, (tw, th))
         tiny = pygame.transform.smoothscale(
-            bright, (max(1, S.WIDTH // 12), max(1, S.HEIGHT // 12))
+            bright, (max(1, tw // 12), max(1, th // 12))
         )
-        far = pygame.transform.smoothscale(tiny, (S.WIDTH, S.HEIGHT))
+        far = pygame.transform.smoothscale(tiny, (tw, th))
         near.fill((int(strength * 0.95),) * 3, special_flags=pygame.BLEND_RGB_MULT)
         far.fill((int(strength * 0.75),) * 3, special_flags=pygame.BLEND_RGB_MULT)
-        self.canvas.blit(near, (0, 0), special_flags=pygame.BLEND_ADD)
-        self.canvas.blit(far, (0, 0), special_flags=pygame.BLEND_ADD)
+        target.blit(near, (0, 0), special_flags=pygame.BLEND_ADD)
+        target.blit(far, (0, 0), special_flags=pygame.BLEND_ADD)
 
     def capture(self, path: str, scale: int = 3) -> None:
         """Render the current scene to a PNG (used by the screenshot tool)."""
+        self._frame_ctx = None
         self.scene.draw(self.canvas)
+        self._canvas_ctx = None
         self._postprocess()
         big = pygame.transform.scale(self.canvas, (S.WIDTH * scale, S.HEIGHT * scale))
         pygame.image.save(big, path)
@@ -580,6 +710,9 @@ class App:
         save_mod.save(self.progress, self.save_path)
 
     def go(self, factory, fade: bool = True) -> None:
+        # Leaving any scene clears per-scene voice/preview/duck/pause state
+        # without touching the music bed itself (the next scene decides it).
+        self._audio_scene_change()
         if fade:
             self._pending = factory
             self.fade_dir = 1.0
@@ -588,6 +721,7 @@ class App:
             self.set_cursor_visible(True)
             self.scene = factory()
             self.scene.on_enter()
+            self._canvas_ctx = None
             self.fade = 0.0
             self.fade_dir = 0.0
 
@@ -630,6 +764,9 @@ class App:
         self.progress["day_choices"] = {}
         # Workshop progress belongs to the campaign being replaced.
         progression.reset_workshop(self.progress)
+        self.progress["chapter"] = 1
+        self.progress["chapters_completed"] = []
+        self.progress["story_flags"] = {}
         self._save()
         self._go_cutscene(
             "prologue", story.PROLOGUE, lambda: self.start_watch(1),
@@ -640,41 +777,86 @@ class App:
     def continue_game(self) -> None:
         self.reset_run()
         self.test_run = False
-        start = max(1, min(S.WATCH_COUNT, self.progress["unlocked"]))
+        total = campaign.total_watches()
+        start = max(1, min(total, int(self.progress.get("unlocked", 1))))
         self.current_watch = start
         # A day belongs to the watch it leads into.  Days whose window is
         # already behind the player are considered done, so an old save never
         # gets sent back to the first station shift.
         done = set(self.progress.get("days_done", []))
-        pending = station_story.DAY_BEFORE_WATCH.get(start)
+        pending = campaign.day_before_watch(start)
         if pending is not None and pending not in done:
             self.start_day(pending, start, briefing=True)
         else:
             self.start_watch(start, intro=True)
 
+    def _watch_definition(self, index: int):
+        """Level config for a global watch index (chapter 1 or chapter 2)."""
+        chapter = campaign.chapter_for_watch(index)
+        if chapter is not None and chapter.id == 2:
+            from .chapter2.levels import level_for_watch
+            return level_for_watch(index)
+        return LEVEL_BY_INDEX.get(int(index))
+
+    def _chapter2_story(self):
+        from .chapter2 import story as story2
+        return story2
+
+    def _apply_story_flags(self, updates: dict) -> None:
+        if not updates:
+            return
+        flags = self.progress.get("story_flags")
+        if not isinstance(flags, dict):
+            flags = {}
+            self.progress["story_flags"] = flags
+        flags.update(updates)
+
     def start_watch(self, index: int, intro: bool = True) -> None:
-        index = max(1, min(S.WATCH_COUNT, index))
+        total = campaign.total_watches()
+        index = max(1, min(total, int(index)))
         self.test_run = False
         self.current_watch = index
         self.stats.watch = index
-        lines = story.INTROS.get(index)
-        self.progress["unlocked"] = max(self.progress["unlocked"], index)
+        chapter = campaign.chapter_for_watch(index)
+        p = self.progress
+        p["unlocked"] = max(int(p.get("unlocked", 1)), index)
+        p["chapter"] = chapter.id if chapter is not None else 1
+        if chapter is not None and chapter.id == 2:
+            story2 = self._chapter2_story()
+            local = campaign.local_watch_index(index)
+            stage = story2.WATCH_FLAGS.get(local, {}).get("sova_stage")
+            if stage is not None:
+                self._apply_story_flags({"sova_stage": stage})
+            lines = story2.intro_for(index)
+            title = story2.title_for(index)
+            subtitle = story2.tagline_for(index)
+            shot = "beacon" if local in (11, 14) else ("swarm" if local in (7, 13) else "space")
+        else:
+            lines = story.INTROS.get(index)
+            title = f"ВАХТА {index} — {story.WATCH_NAMES.get(index, '')}"
+            subtitle = story.WATCH_TAGLINES.get(index, "")
+            shot = story.INTRO_SHOTS.get(index, "space")
         self._save()
         if intro and lines:
             lines = list(lines)
-            echo = story.choice_echo_line(index, self.progress.get("day_choices", {}))
-            if echo is not None:
-                lines.append(echo)
-            title = f"ВАХТА {index} — {story.WATCH_NAMES.get(index, '')}"
+            if chapter is not None and chapter.id == 1:
+                echo = story.choice_echo_line(index, p.get("day_choices", {}))
+                if echo is not None:
+                    lines.append(echo)
             self._go_cutscene(
                 f"intro:{index}", lines, lambda: self._enter_play(index),
-                title=title, subtitle=story.WATCH_TAGLINES.get(index, ""),
-                music="space", shot=story.INTRO_SHOTS.get(index, "space"),
+                title=title, subtitle=subtitle, music="space", shot=shot,
             )
         else:
             self._enter_play(index)
 
     def _enter_play(self, index: int) -> None:
+        chapter = campaign.chapter_for_watch(index)
+        if chapter is not None and chapter.id == 2:
+            from .chapter2.battle import Chapter2BattleScene
+            level = self._watch_definition(index)
+            self.go(lambda: Chapter2BattleScene(self, level))
+            return
         self.go(lambda: scenes.PlayScene(self, LEVEL_BY_INDEX[index]))
 
     def finish_watch(self, scene: "scenes.PlayScene") -> None:
@@ -694,54 +876,75 @@ class App:
         self.stats.watch = watch
 
         p = self.progress
+        chapter = campaign.chapter_for_watch(watch)
         self._bank_sparks(scene, result.get("sparks", 0))
-        p["unlocked"] = max(p["unlocked"], min(S.WATCH_COUNT, watch + 1))
+        p["unlocked"] = max(int(p.get("unlocked", 1)), min(campaign.total_watches(), watch + 1))
+        if chapter is not None:
+            p["chapter"] = chapter.id
         p["best_score"] = max(p["best_score"], self.stats.score)
         p["best_shards"] = max(p["best_shards"], self.stats.shards)
         p["best_combo"] = max(p["best_combo"], self.stats.best_combo)
+        if chapter is not None and chapter.id == 2:
+            self._apply_story_flags(self._chapter2_story().flags_for_watch(watch))
         self._save()
 
-        boss_kind = LEVEL_BY_INDEX[watch].boss
+        definition = self._watch_definition(watch)
+        boss_kind = getattr(definition, "boss", None)
         if boss_kind and result.get("boss_cleared"):
-            boss_outro = story.BOSS_OUTROS.get(boss_kind)
+            if chapter is not None and chapter.id == 2:
+                boss_outro = self._chapter2_story().boss_outro_lines(boss_kind)
+                subtitle = "ПРЕДВОДИТЕЛЬ РАНЕН" if boss_kind == "leviathan_final" else "СИГНАЛ ОСЛАБЕЛ"
+            else:
+                boss_outro = story.BOSS_OUTROS.get(boss_kind)
+                subtitle = "ПАМЯТЬ ВОЗВРАЩАЕТСЯ"
             if boss_outro:
                 title = f"ВАХТА {watch} — ПОСЛЕ БОЯ"
+                shot = "beacon" if boss_kind == "leviathan_final" else "boss_defeat"
                 self._go_cutscene(
                     f"boss:{boss_kind}", boss_outro, lambda: self._after_watch(watch),
-                    title=title, subtitle="ПАМЯТЬ ВОЗВРАЩАЕТСЯ",
-                    music="space", shot="boss_defeat",
+                    title=title, subtitle=subtitle, music="space", shot=shot,
                 )
                 return
         self._after_watch(watch)
 
     def _after_watch(self, watch: int) -> None:
         """Continue the campaign after an optional boss epilogue cutscene."""
-        if watch >= S.WATCH_COUNT:
-            chapter = campaign.chapter_for_watch(watch)
-            if (
-                chapter is not None
-                and campaign.is_chapter_final_watch(watch)
-                and getattr(self, "last_boss_cleared", False)
-            ):
-                self.show_chapter_complete(chapter)
-                return
-            self.show_ending()
+        chapter = campaign.chapter_for_watch(watch)
+        if chapter is not None and campaign.is_chapter_final_watch(watch):
+            if chapter.id == 1:
+                if getattr(self, "last_boss_cleared", False):
+                    self.show_chapter_complete(chapter)
+                else:
+                    self.show_ending()
+            else:
+                self.show_chapter2_finale()
             return
-        outro = story.OUTROS.get(watch)
-        if outro:
+        if chapter is not None and chapter.id == 2:
+            outro = self._chapter2_story().outro_for(watch)
+            title = self._chapter2_story().title_for(watch) + " — ЗАВЕРШЕНА"
+            subtitle = "РАДИО ПОМНИТ"
+            shot = "aftermath"
+        else:
+            outro = story.OUTROS.get(watch)
             title = f"ВАХТА {watch} — ЗАВЕРШЕНА"
+            subtitle = "РАДИО ПОМНИТ"
+            shot = story.OUTRO_SHOTS.get(watch, "aftermath")
+        if outro:
             self._go_cutscene(
                 f"outro:{watch}", outro, lambda: self._after_outro(watch),
-                title=title, subtitle="РАДИО ПОМНИТ",
-                music="space", shot=story.OUTRO_SHOTS.get(watch, "aftermath"),
+                title=title, subtitle=subtitle, music="space", shot=shot,
             )
         else:
             self._after_outro(watch)
 
     def _after_outro(self, watch: int) -> None:
         """After all cutscenes of a watch: intermission, day or next watch."""
-        if watch >= S.WATCH_COUNT:
-            self.show_ending()
+        chapter = campaign.chapter_for_watch(watch)
+        if chapter is not None and campaign.is_chapter_final_watch(watch):
+            if chapter.id == 1:
+                self.show_ending()
+            else:
+                self.show_chapter2_finale()
             return
         if getattr(self, "test_run", False):
             self._continue_between_watches(watch)
@@ -754,17 +957,32 @@ class App:
 
     def _continue_between_watches(self, watch: int) -> None:
         """Run the station day that follows a watch, or start the next one."""
-        day = station_story.DAY_AFTER_WATCH.get(watch)
+        day = campaign.day_after_watch(watch)
         done = set(self.progress.get("days_done", []))
+        total = campaign.total_watches()
         if day is not None and day not in done:
-            self.start_day(day, min(S.WATCH_COUNT, watch + 1))
+            self.start_day(day, min(total, watch + 1))
         else:
-            self.start_watch(watch + 1)
+            nxt = campaign.next_watch(watch)
+            if nxt is not None:
+                self.start_watch(nxt)
+            else:
+                chapter = campaign.chapter_for_watch(watch)
+                if chapter is not None and chapter.id == 2:
+                    self.show_chapter2_finale()
+                else:
+                    self.show_ending()
 
     # -- station days --------------------------------------------------
     def start_day(self, day: int, next_watch: int, briefing: bool = True) -> None:
-        day = max(1, min(3, day))
-        next_watch = max(1, min(S.WATCH_COUNT, next_watch))
+        valid_days = {d for chapter in campaign.CHAPTERS for _after, d in chapter.days}
+        try:
+            day = int(day)
+        except (TypeError, ValueError):
+            day = 1
+        if day not in valid_days:
+            day = 1
+        next_watch = max(1, min(campaign.total_watches(), int(next_watch)))
         self.test_run = False
         self.current_watch = next_watch
         self.stats.watch = next_watch
@@ -786,17 +1004,34 @@ class App:
 
         self.stats.shards += station_story.DAY_REWARD_SHARDS
         self.stats.score += station_story.DAY_REWARD_SCORE
+        if day >= 4:
+            from .chapter2 import story as _story2
+            day_flags = _story2.DAY_FLAGS.get(day)
+        else:
+            day_flags = getattr(station_story, "DAY_FLAGS", {}).get(day)
+        if day_flags:
+            self._apply_story_flags(day_flags)
+        day_chapter = campaign.chapter_for_day(day)
+        if day_chapter is not None:
+            p["chapter"] = max(int(p.get("chapter", 1)), day_chapter.id)
         p["best_score"] = max(p["best_score"], self.stats.score)
         p["best_shards"] = max(p["best_shards"], self.stats.shards)
         self._save()
 
-        lines = list(station_story.DAY_OUTROS[day])
-        lines.extend(story.MEMORY_FLASHES.get(day, ()))
-        extra = station_story.CHOICE_LINES[day].get(scene.choice)
+        if day >= 4:
+            from .chapter2 import day_data as _day_data
+            day_src = _day_data
+        else:
+            day_src = station_story
+        lines = list(day_src.DAY_OUTROS[day])
+        if day <= 3:
+            lines.extend(story.MEMORY_FLASHES.get(day, ()))
+        extra = day_src.CHOICE_LINES[day].get(scene.choice)
         if extra is not None:
             lines.append(extra)
-        title = f"{station_story.DAY_TITLES[day]} — ЗАВЕРШЁН"
-        shot = {1: "beacon", 2: "archive", 3: "debris"}.get(day, "aftermath")
+        title = f"{day_src.DAY_TITLES[day]} — ЗАВЕРШЁН"
+        shot = {1: "beacon", 2: "archive", 3: "debris",
+                4: "beacon", 5: "archive", 6: "beacon"}.get(day, "aftermath")
         self._go_cutscene(
             f"day:{day}", lines, lambda: self.start_watch(scene.next_watch),
             title=title, subtitle="СВЕТ ВОЗВРАЩАЕТСЯ",
@@ -811,8 +1046,9 @@ class App:
         self.stats.watch = snapshot.get("watch", self.current_watch)
 
     def game_over(self, reason: str, snapshot: dict) -> None:
-        if self.current_watch >= S.WATCH_COUNT:
-            # Losing the final watch means the beacon goes dark: the third ending.
+        if self.current_watch == campaign.CHAPTER_1.final_watch:
+            # Losing the chapter 1 final watch means the beacon goes dark:
+            # the third ending.  Chapter 2 failures are retried normally.
             self._merge_snapshot(snapshot)
             p = self.progress
             p["best_score"] = max(p["best_score"], self.stats.score)
@@ -848,19 +1084,58 @@ class App:
         endings.add(kind)
         self.progress["endings"] = sorted(endings)
         self.progress["best_score"] = max(self.progress["best_score"], self.stats.score)
+        if kind in ("true", "duty"):
+            completed = set(self.progress.get("chapters_completed", []))
+            completed.add(1)
+            self.progress["chapters_completed"] = sorted(completed)
+            if len(campaign.CHAPTERS) > 1:
+                self.progress["chapter"] = max(int(self.progress.get("chapter", 1)), 2)
+                self.progress["unlocked"] = max(int(self.progress.get("unlocked", 1)), 13)
+                self._apply_story_flags({"chapter1_complete": True})
         self._save()
         title = f"КОНЦОВКА — {info['title']}"
         self._go_cutscene(
             f"ending:{kind}", info["lines"], lambda: self._show_epilogue(kind),
-            title=title, subtitle=info["subtitle"], music="ending",
+            title=title, subtitle=info["subtitle"], music=f"ending_{kind}",
             shot=info.get("shot", "space"),
         )
 
-    def show_chapter_complete(self, chapter) -> None:
+    def show_chapter_complete(self, chapter, on_done=None) -> None:
         """Milestone screen after the chapter's final boss is defeated."""
-        self.go(lambda: scenes.ChapterCompleteScene(
-            self, chapter, on_done=lambda: self.show_ending(),
-        ))
+        if on_done is None:
+            is_first = getattr(chapter, "id", 1) == 1
+            on_done = (lambda: self.show_ending()) if is_first else self._after_chapter2_complete
+        self.go(lambda: scenes.ChapterCompleteScene(self, chapter, on_done=on_done))
+
+    def show_chapter2_finale(self) -> None:
+        """Post-battle finale of chapter 2: ten mandatory beats, then chapter 3."""
+        from .chapter2.finale import FinaleScene
+        if self.progress.get("chapters_completed") and 2 in self.progress["chapters_completed"]:
+            # Replaying the final watch still shows the finale; progression is
+            # idempotent and already recorded.
+            pass
+        self.go(lambda: FinaleScene(self, on_done=self._complete_chapter2))
+
+    def _complete_chapter2(self) -> None:
+        p = self.progress
+        completed = set(p.get("chapters_completed", []))
+        completed.add(2)
+        p["chapters_completed"] = sorted(completed)
+        p["chapter"] = 2
+        p["unlocked"] = max(int(p.get("unlocked", 1)), campaign.CHAPTER_2.final_watch)
+        self._apply_story_flags({
+            "chapter2_complete": True,
+            "leviathan_wounded": True,
+            "leviathan_alive": True,
+            "treasure_secret": True,
+            "sova_stage": 6,
+            "chapter3_setup": True,
+        })
+        self._save()
+        self.show_chapter_complete(campaign.CHAPTER_2)
+
+    def _after_chapter2_complete(self) -> None:
+        self.show_credits()
 
     def _show_epilogue(self, kind: str) -> None:
         snapshot = self.stats.as_dict()

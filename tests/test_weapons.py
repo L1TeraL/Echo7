@@ -665,12 +665,12 @@ def test_pause_and_help_show_weapon_switch_hint(app) -> None:
     font.draw = capture
     try:
         scene.draw_pause(app.canvas)
-        assert any("1–4 — СМЕНА ОРУЖИЯ" in text for text in captured)
+        assert any("1–5 — СМЕНА ОРУЖИЯ" in text for text in captured)
         captured.clear()
         title = scenes.TitleScene(app)
         title.help_open = True
         title.draw_help(app.canvas)
-        assert any("1–4 — СМЕНА ОРУЖИЯ" in text for text in captured)
+        assert any("1–5 — СМЕНА ОРУЖИЯ" in text for text in captured)
     finally:
         font.draw = original
 

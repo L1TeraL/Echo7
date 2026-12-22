@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import pygame
 
+from . import campaign
 from . import font
 from . import scenes
 from . import settings as S
@@ -18,18 +19,36 @@ from . import story
 from .waves import LEVEL_BY_INDEX
 
 
-# day -> watch it leads into (inverse of station_story.DAY_BEFORE_WATCH).
-DAY_NEXT_WATCH = {day: watch for watch, day in station_story.DAY_BEFORE_WATCH.items()}
+# day -> watch it leads into (from the campaign schedule).
+DAY_NEXT_WATCH = {
+    day: campaign.day_next_watch(day)
+    for chapter in campaign.CHAPTERS for _after, day in chapter.days
+}
+
+
+def _watch_label(index: int) -> str:
+    chapter = campaign.chapter_for_watch(index)
+    if chapter is not None and chapter.id == 2:
+        from .chapter2 import story as story2
+        local = campaign.local_watch_index(index)
+        return f"Г2 В{local} — {story2.WATCH_NAMES.get(local, '')}"
+    return f"ВАХТА {index} — {story.WATCH_NAMES.get(index, '')}"
 
 
 def build_entries() -> list[tuple[str, int, str]]:
-    """Return ``(kind, index, label)`` for all 12 watches and 3 station days."""
+    """Return ``(kind, index, label)`` for all campaign watches and days."""
     entries: list[tuple[str, int, str]] = []
-    for index in range(1, S.WATCH_COUNT + 1):
-        name = story.WATCH_NAMES.get(index, "")
-        entries.append(("watch", index, f"ВАХТА {index} — {name}"))
-    for day in (1, 2, 3):
-        entries.append(("day", day, station_story.DAY_TITLES[day]))
+    total = campaign.total_watches()
+    for index in range(1, total + 1):
+        entries.append(("watch", index, _watch_label(index)))
+    for chapter in campaign.CHAPTERS:
+        for _after, day in chapter.days:
+            if day >= 4:
+                from .chapter2 import day_data
+                title = day_data.DAY_TITLES.get(day, f"ДЕНЬ {day}")
+            else:
+                title = station_story.DAY_TITLES.get(day, f"ДЕНЬ {day}")
+            entries.append(("day", day, f"Д{day} — {title}"))
     return entries
 
 
@@ -40,6 +59,10 @@ class LevelSelectScene(scenes.Scene):
         super().__init__(app)
         self.entries = build_entries()
         self.selected = 0
+
+    def on_enter(self) -> None:
+        self.app.audio.music("intermission")
+        self.app.audio.ambience("colony")
 
     def handle_event(self, event) -> None:
         if event.type != pygame.KEYDOWN:
@@ -53,20 +76,27 @@ class LevelSelectScene(scenes.Scene):
         elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE, pygame.K_e):
             self.jump()
         elif event.key in (pygame.K_ESCAPE, pygame.K_q):
-            self.app.audio.play("ui")
+            self.app.audio.play("ui_back")
             self.app.quit_to_menu()
 
     def jump(self) -> None:
         kind, index, _label = self.entries[self.selected]
         app = self.app
-        app.audio.play("ui_big")
+        app.audio.play("ui_confirm")
         app.reset_run()
         # Runs started from the test selector never bank sparks.
         app.test_run = True
         if kind == "watch":
             app.current_watch = index
             app.stats.watch = index
-            app.go(lambda: scenes.PlayScene(app, LEVEL_BY_INDEX[index]), fade=False)
+            chapter = campaign.chapter_for_watch(index)
+            if chapter is not None and chapter.id == 2:
+                from .chapter2.battle import Chapter2BattleScene
+                from .chapter2.levels import level_for_watch
+                level = level_for_watch(index)
+                app.go(lambda: Chapter2BattleScene(app, level), fade=False)
+            else:
+                app.go(lambda: scenes.PlayScene(app, LEVEL_BY_INDEX[index]), fade=False)
             return
         next_watch = DAY_NEXT_WATCH[index]
         app.current_watch = next_watch
@@ -76,19 +106,44 @@ class LevelSelectScene(scenes.Scene):
             fade=False,
         )
 
+    def draw_frame(self, frame: pygame.Surface, origin: tuple[int, int]) -> None:
+        frame.fill(S.VOID)
+
+    def draw_overlay(self, surf: pygame.Surface) -> None:
+        self._draw_content(surf)
+
     def draw(self, surf: pygame.Surface) -> None:
         surf.fill(S.VOID)
+        self._draw_content(surf)
+
+    def _draw_content(self, surf: pygame.Surface) -> None:
         font.draw(surf, "ВЫБОР УРОВНЯ (ТЕСТ)", S.WIDTH // 2, 8, S.AMBER, 2, "center")
         font.draw(surf, "ВРЕМЕННЫЙ ЭКРАН — F2 / ESC", S.WIDTH // 2, 28, S.STEEL_MID, 1, "center")
 
-        top = 48
-        step = 18
-        for i, (_kind, _index, label) in enumerate(self.entries):
-            y = top + i * step
+        # Two compact columns: every campaign watch on the left, station
+        # shifts on the right (32 entries no longer fit one column).
+        total_watches = campaign.total_watches()
+        for i, (kind, _index, label) in enumerate(self.entries):
+            if kind == "watch":
+                col, row = 0, i
+                x = 16
+                y = 44 + row * 11
+                max_w = 300
+                step = 11
+            else:
+                col, row = 1, i - total_watches
+                x = 336
+                y = 44 + row * 17
+                max_w = 292
+                step = 17
             if i == self.selected:
-                pygame.draw.rect(surf, S.CYAN_DARK, (S.WIDTH // 2 - 190, y - 4, 380, 15))
+                pygame.draw.rect(surf, S.CYAN_DARK, (x - 4, y - 3, max_w, step))
             color = S.WHITE if i == self.selected else S.STEEL
-            font.draw(surf, label, S.WIDTH // 2, y, color, 1, "center")
+            # Clip overlong titles to the column width.
+            text = label
+            while font.text_width(text, 1) > max_w - 8 and len(text) > 4:
+                text = text[:-1]
+            font.draw(surf, text, x, y, color, 1)
 
         font.draw(
             surf,

@@ -20,8 +20,8 @@ from .preview import WorkshopPreview
 from .scenes import Scene, chamfer_panel, panel
 
 
-TAB_KEYS = ("weapons", "ship", "station")
-TAB_LABELS = ("ОРУЖИЕ", "КОРАБЛЬ", "СТАНЦИЯ")
+TAB_KEYS = ("weapons", "ship", "station", "alien")
+TAB_LABELS = ("ОРУЖИЕ", "КОРАБЛЬ", "СТАНЦИЯ", "ЧУЖИЕ")
 TRACK_FOR_TAB = {"ship": "ship", "station": "station"}
 
 PANEL_RECT = pygame.Rect(14, 8, 612, 344)
@@ -38,6 +38,7 @@ TRIPLE_TEXT = {
     "fan": "Пять лучей: 3 параллельных и 2 внешних под +-11 гр.",
     "lancet": "Три пробивающих луча: центр и +-11 гр.",
     "plasma": "Три сгустка: центр и +-11 гр.",
+    "beam": "Луч не делится: при удержании бьёт всех на линии.",
 }
 
 FAIL_MESSAGES = {"НЕ ХВАТАЕТ ИСКР", "МАКС. УРОВЕНЬ"}
@@ -76,11 +77,13 @@ class WorkshopPanel:
             progression.WEAPON_ORDER.index(active),
             0,
             0,
+            0,
         ]
         self.message = ""
         self.message_t = 0.0
         self.message_color = S.AMBER
         self.preview = WorkshopPreview()
+        self._preview_key: tuple[str, str] | None = None
 
     # -- state helpers -------------------------------------------------
     @property
@@ -107,6 +110,8 @@ class WorkshopPanel:
         key = TAB_KEYS[self.tab if tab is None else tab]
         if key == "weapons":
             return progression.WEAPON_ORDER
+        if key == "alien":
+            return progression.ALIEN_MOD_ORDER
         return progression.UPGRADE_ORDER[key]
 
     def current_id(self) -> str:
@@ -127,8 +132,46 @@ class WorkshopPanel:
             self.message_t = max(0.0, self.message_t - dt)
             if self.message_t <= 0.0:
                 self.message = ""
+        key = (self.tab_key, self.current_id())
+        if key != self._preview_key:
+            # Changing the previewed item stops whatever the old preview was
+            # sounding like: preview audio never bleeds across items.
+            self._stop_preview_audio()
+            self._preview_key = key
         self.preview.set_item(self.tab_key, self.current_id(), self.progress)
         self.preview.update(dt, self.progress)
+        self._drain_preview_audio()
+
+    def _stop_preview_audio(self) -> None:
+        stop = getattr(self.app.audio, "stop_preview", None)
+        if callable(stop):
+            stop()
+
+    def _drain_preview_audio(self) -> None:
+        """Map isolated preview events to quiet preview-only sound."""
+        sandbox = self.preview.sandbox
+        if sandbox is None:
+            return
+        events = sandbox.ctx.events
+        if not events:
+            return
+        cues: list[str] = []
+        for event in events:
+            if event == "shoot":
+                cues.append(f"shoot_{sandbox.weapon}")
+            elif event == "shatter":
+                cues.append("shatter_plasma")
+            elif event == "meteor":
+                cues.append("explode_meteor")
+            elif event == "enemy":
+                cues.append("hit_enemy")
+        events.clear()
+        play = getattr(self.app.audio, "preview_play", None)
+        if not callable(play):
+            return
+        # At most one quiet preview cue per frame keeps it light and muffled.
+        for cue in cues[:1]:
+            play(cue, 0.2)
 
     def _say(self, text: str, good: bool | None = None) -> None:
         self.message = text
@@ -158,7 +201,8 @@ class WorkshopPanel:
             return None
         key = event.key
         if key in (pygame.K_ESCAPE, pygame.K_b):
-            self._play("ui")
+            self._stop_preview_audio()
+            self._play("ui_back")
             return "close"
         if key in (pygame.K_LEFT, pygame.K_a):
             self.tab = (self.tab - 1) % len(TAB_KEYS)
@@ -184,8 +228,34 @@ class WorkshopPanel:
         item_id = self.current_id()
         if key == "weapons":
             return self._activate_weapon(item_id)
+        if key == "alien":
+            return self._activate_alien(item_id)
         track = TRACK_FOR_TAB[key]
         return self._activate_upgrade(track, item_id)
+
+    def _activate_alien(self, mod_id: str) -> str:
+        spec = progression.ALIEN_MODS.get(mod_id)
+        if spec is None:
+            return "none"
+        owned = progression.alien_mods_owned(self.progress)
+        if mod_id not in owned:
+            self._say("НУЖНО НАЙТИ В БОЮ", good=False)
+            self._play("ui_denied")
+            return "locked"
+        current = progression.alien_slot(self.progress, spec.slot)
+        if current == mod_id:
+            progression.uninstall_alien_mod(self.progress, spec.slot)
+            self._persist()
+            self._play("ui_back")
+            self._say("СНЯТО", good=True)
+            return "unequipped"
+        progression.install_alien_mod(self.progress, mod_id)
+        self._persist()
+        self._play("purchase_ok", 0.65)
+        self._say("УСТАНОВЛЕНО", good=True)
+        if self.on_purchase:
+            self.on_purchase("alien", mod_id)
+        return "equipped"
 
     def _activate_weapon(self, weapon_id: str) -> str:
         spec = progression.WEAPONS.get(weapon_id)
@@ -195,32 +265,38 @@ class WorkshopPanel:
         active = progression.active_weapon(self.progress)
         if weapon_id == active:
             self._say("АКТИВНО", good=None)
+            self._play("ui_denied", 0.55)
             return "active"
         if weapon_id in owned:
             if progression.select_weapon(self.progress, weapon_id):
                 self._persist()
-                self._play("ui", 0.7)
+                self._play("weapon_switch", 0.62)
                 self._say("ВЫБРАНО", good=True)
                 if self.on_purchase:
                     self.on_purchase("weapon", weapon_id)
                 return "selected"
             self._say("НЕ ХВАТАЕТ ИСКР", good=False)
+            self._play("ui_denied")
             return "rejected"
         if not progression.weapon_unlocked(self.progress, weapon_id):
-            self._say(f"ОТКРЫТО С ВАХТЫ {spec.unlock_watch}", good=False)
+            label = f"ГЛАВА 2" if spec.unlock_watch > 12 else f"ВАХТЫ {spec.unlock_watch}"
+            self._say(f"ОТКРЫТО С {label}", good=False)
+            self._play("ui_denied")
             return "locked"
         if self.balance < spec.price:
             self._say("НЕ ХВАТАЕТ ИСКР", good=False)
+            self._play("ui_denied")
             return "rejected"
         if progression.buy_weapon(self.progress, weapon_id):
             self._persist()
-            self._play("ui_big", 0.75)
+            self._play("purchase_ok", 0.65)
             self._say("КУПЛЕНО", good=True)
             self.preview.set_item("", "", self.progress)
             if self.on_purchase:
                 self.on_purchase("weapon", weapon_id)
             return "bought"
         self._say("НЕ ХВАТАЕТ ИСКР", good=False)
+        self._play("ui_denied")
         return "rejected"
 
     def _activate_upgrade(self, track: str, upgrade_id: str) -> str:
@@ -231,23 +307,27 @@ class WorkshopPanel:
         level = progression.upgrade_level(self.progress, track, upgrade_id)
         if level >= spec.max_level:
             self._say("МАКС. УРОВЕНЬ", good=False)
+            self._play("ui_denied")
             return "maxed"
         cost = progression.upgrade_cost(track, upgrade_id, level)
         if cost is None:
             self._say("МАКС. УРОВЕНЬ", good=False)
+            self._play("ui_denied")
             return "maxed"
         if self.balance < cost:
             self._say("НЕ ХВАТАЕТ ИСКР", good=False)
+            self._play("ui_denied")
             return "rejected"
         if progression.buy_upgrade(self.progress, track, upgrade_id):
             self._persist()
-            self._play("ui_big", 0.75)
+            self._play("purchase_ok", 0.65)
             self._say("КУПЛЕНО", good=True)
             self.preview.set_item("", "", self.progress)
             if self.on_purchase:
                 self.on_purchase(track, upgrade_id)
             return "bought"
         self._say("НЕ ХВАТАЕТ ИСКР", good=False)
+        self._play("ui_denied")
         return "rejected"
 
     # -- drawing -------------------------------------------------------
@@ -270,8 +350,8 @@ class WorkshopPanel:
     def _draw_tabs(self, surf) -> None:
         x0 = PANEL_RECT.x + 12
         width = PANEL_RECT.width - 24
-        gap = 6
-        tab_w = (width - gap * 2) // 3
+        gap = 4
+        tab_w = (width - gap * (len(TAB_LABELS) - 1)) // len(TAB_LABELS)
         y = 39
         h = 17
         for i, label in enumerate(TAB_LABELS):
@@ -299,12 +379,15 @@ class WorkshopPanel:
         elif weapon_id in owned:
             status, col = "КУПЛЕНО", S.CYAN
         elif not progression.weapon_unlocked(self.progress, weapon_id):
-            status, col = f"С ВАХТЫ {spec.unlock_watch}", S.HUD_MUTED
+            status, col = ("С ГЛАВЫ 2" if spec.unlock_watch > 12 else f"С ВАХТЫ {spec.unlock_watch}"), S.HUD_MUTED
         else:
             status, col = f"{spec.price} ИСКР", S.AMBER if affordable else S.HUD_MUTED
         font.draw(surf, status, right, rect.y + 5, col, 1, "right", shadow=S.INK)
         font.draw(surf, _ui_text(spec.role), tx, rect.y + 19, S.HUD_MUTED, 1)
-        stats = f"УРОН {spec.damage}  КД {spec.cooldown:.2f}с  СКОР. {int(round(spec.speed))}"
+        if getattr(spec, "beam", False):
+            stats = f"ЛУЧ {int(spec.beam_dps * spec.beam_duration)} УРОНА  ЗАРЯД {spec.beam_duration:.1f}с"
+        else:
+            stats = f"УРОН {spec.damage}  КД {spec.cooldown:.2f}с  СКОР. {int(round(spec.speed))}"
         font.draw(surf, stats, tx, rect.y + 32, S.STEEL_MID, 1)
 
     def _draw_upgrade_row(self, surf, rect: pygame.Rect, track: str,
@@ -333,6 +416,53 @@ class WorkshopPanel:
         font.draw(surf, f"УР. {level}/{spec.max_level}", lvl_x, py - 1, S.STEEL_MID, 1)
         font.draw(surf, _ui_text(spec.effect_at(level)), tx, rect.y + 32, S.HUD_MUTED, 1)
 
+    def _draw_alien_row(self, surf, rect: pygame.Rect, mod_id: str, selected: bool) -> None:
+        spec = progression.ALIEN_MODS[mod_id]
+        owned = mod_id in progression.alien_mods_owned(self.progress)
+        installed = progression.alien_slot(self.progress, spec.slot) == mod_id
+        tx = rect.x + 9
+        right = rect.right - 8
+        col = S.AMBER if selected else S.STEEL
+        # Two-line wrapped name fits the compact row even for long names.
+        lines = font.wrap(_ui_text(spec.name), rect.width - 18, 1)[:2]
+        for i, line in enumerate(lines):
+            font.draw(surf, line, tx, rect.y + 4 + i * 10, col, 1, shadow=S.INK)
+        slot_label = "СЛОТ: ОРУЖИЕ" if spec.slot == "weapon" else "СЛОТ: КОРПУС"
+        if installed:
+            status, scol = "УСТАНОВЛЕНО", S.HUD_GREEN
+        elif owned:
+            status, scol = "В НАЛИЧИИ", S.CYAN
+        else:
+            status, scol = "НЕ НАЙДЕНО", S.HUD_MUTED
+        font.draw(surf, slot_label, tx, rect.bottom - 11, S.HUD_MUTED, 1)
+        font.draw(surf, status, right, rect.bottom - 11, scol, 1, "right", shadow=S.INK)
+
+    def _draw_alien_detail(self, surf, x: int, y: int, max_w: int, bottom: int,
+                           mod_id: str) -> None:
+        spec = progression.ALIEN_MODS[mod_id]
+        owned = mod_id in progression.alien_mods_owned(self.progress)
+        current = progression.alien_slot(self.progress, spec.slot)
+
+        def para(text: str, color, gap: int = 0) -> None:
+            nonlocal y
+            y += gap
+            y = self._wrap_draw(surf, text, x, y, max_w, bottom, color)
+
+        para(f"СЛОТ: {'ОРУЖИЕ' if spec.slot == 'weapon' else 'КОРПУС'}", S.WHITE)
+        if current == mod_id:
+            para("СТАТУС: УСТАНОВЛЕНО", S.HUD_GREEN, gap=2)
+        elif owned:
+            para("СТАТУС: В НАЛИЧИИ", S.CYAN, gap=2)
+        else:
+            para("СТАТУС: НЕ НАЙДЕНО", S.HUD_MUTED, gap=2)
+            para("ВЫПАДАЕТ С ОСОБОГО ПРОТИВНИКА", S.HUD_MUTED)
+        para("ПЛЮС:", S.HUD_GREEN, gap=3)
+        para(spec.positive, S.WHITE)
+        para("МИНУС:", S.HUD_RED, gap=3)
+        para(spec.negative, S.STEEL)
+        if owned:
+            para("ENTER — СНЯТЬ" if current == mod_id else "ENTER — УСТАНОВИТЬ", S.AMBER, gap=4)
+
     def _draw_left(self, surf) -> None:
         left = LEFT_RECT
         panel(surf, left, 170, S.CYAN_DARK)
@@ -355,6 +485,8 @@ class WorkshopPanel:
                 self._draw_weapon_row(surf, rect, item_id, selected,
                                       self.balance >= spec.price and
                                       progression.weapon_unlocked(self.progress, item_id))
+            elif self.tab_key == "alien":
+                self._draw_alien_row(surf, rect, item_id, selected)
             else:
                 track = TRACK_FOR_TAB[self.tab_key]
                 self._draw_upgrade_row(surf, rect, track, item_id, selected)
@@ -375,13 +507,18 @@ class WorkshopPanel:
             y = self._wrap_draw(surf, text, x, y, max_w, bottom, color)
 
         para(f"РОЛЬ: {spec.role}", S.WHITE)
-        dmg = f"УРОН: {spec.damage}"
-        if spec.pellets > 1:
-            dmg += f" x {spec.pellets} пули"
-        para(dmg, S.WHITE)
-        para(f"ТЕМП (КД): {_fmt_cd(cd)}с", S.WHITE)
-        para(f"СКОРОСТРЕЛ: {_fmt_cd(rapid)}с", S.WHITE)
-        para(f"СКОРОСТЬ: {int(round(speed))}", S.WHITE)
+        if getattr(spec, "beam", False):
+            para(f"УРОН В СЕКУНДУ: {spec.beam_dps:.0f}", S.WHITE)
+            para(f"ЗАРЯД: {spec.beam_duration:.1f}с   ПЕРЕЗАРЯДКА: {spec.beam_recharge:.1f}с", S.WHITE)
+            para(f"ДАЛЬНОСТЬ: {int(spec.beam_range)}   ПРОТИВ БРОНИ: x{spec.beam_armor_mult:.2f}", S.WHITE)
+        else:
+            dmg = f"УРОН: {spec.damage}"
+            if spec.pellets > 1:
+                dmg += f" x {spec.pellets} пули"
+            para(dmg, S.WHITE)
+            para(f"ТЕМП (КД): {_fmt_cd(cd)}с", S.WHITE)
+            para(f"СКОРОСТРЕЛ: {_fmt_cd(rapid)}с", S.WHITE)
+            para(f"СКОРОСТЬ: {int(round(speed))}", S.WHITE)
         if rate != 1.0:
             para(f"МОДУЛЬ ОРУДИЕ: ТЕМП x{rate:.2f}", S.CYAN)
         if spec.pierce > 0:
@@ -389,7 +526,8 @@ class WorkshopPanel:
         if spec.splash_radius > 0:
             para(f"ВЗРЫВ: R{spec.splash_radius}, ЖИЗНЬ {_fmt_cd(spec.life)}с", S.WHITE)
         if not progression.weapon_unlocked(self.progress, weapon_id):
-            para(f"ОТКРЫВАЕТСЯ С ВАХТЫ {spec.unlock_watch}", S.HUD_MUTED)
+            label = "ГЛАВЫ 2" if spec.unlock_watch > 12 else f"ВАХТЫ {spec.unlock_watch}"
+            para(f"ОТКРЫВАЕТСЯ С {label}", S.HUD_MUTED)
         para("ОСОБЕННОСТЬ:", S.AMBER, gap=2)
         para(spec.feature, S.STEEL)
         para("ВРЕМЕННЫЙ ТРОЙНОЙ ВЫСТРЕЛ:", S.AMBER, gap=2)
@@ -428,6 +566,8 @@ class WorkshopPanel:
         item_id = self.current_id()
         if self.tab_key == "weapons":
             name = progression.WEAPONS[item_id].name
+        elif self.tab_key == "alien":
+            name = progression.ALIEN_MODS[item_id].name
         else:
             name = progression.UPGRADES[TRACK_FOR_TAB[self.tab_key]][item_id].name
         font.draw(surf, name, x, right.y + 9, S.AMBER, 1, shadow=S.INK)
@@ -435,6 +575,8 @@ class WorkshopPanel:
         y = right.y + 28
         if self.tab_key == "weapons":
             self._draw_weapon_detail(surf, x, y, max_w, bottom, item_id)
+        elif self.tab_key == "alien":
+            self._draw_alien_detail(surf, x, y, max_w, bottom, item_id)
         else:
             self._draw_upgrade_detail(surf, x, y, max_w, bottom,
                                       TRACK_FOR_TAB[self.tab_key], item_id)
@@ -447,10 +589,11 @@ class WorkshopPanel:
         self.preview.set_item(self.tab_key, self.current_id(), self.progress)
         self.preview.draw(surf, pr, self.progress)
 
-    def draw(self, surf) -> None:
-        shade = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
-        shade.fill((*S.VOID, 188))
-        surf.blit(shade, (0, 0))
+    def draw(self, surf, shade: bool = True) -> None:
+        if shade:
+            wash = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
+            wash.fill((*S.VOID, 188))
+            surf.blit(wash, (0, 0))
         chamfer_panel(surf, PANEL_RECT, S.DEEP, 242, S.CYAN_DIM, 4, S.AMBER)
         self._draw_header(surf)
         self._draw_tabs(surf)
@@ -492,7 +635,8 @@ class WorkshopScene(Scene):
         self.stars.comets = []
 
     def on_enter(self) -> None:
-        self.app.audio.music("menu")
+        self.app.audio.music("intermission")
+        self.app.audio.ambience("colony")
 
     def handle_event(self, event) -> None:
         if event.type != pygame.KEYDOWN:
@@ -509,6 +653,44 @@ class WorkshopScene(Scene):
         super().update(dt)
         self.panel.update(dt)
         self.stars.update(dt, 0.35)
+
+    def _workshop_ext(self, ctx):
+        fw, fh, ox, oy = ctx
+        key = (fw, fh, ox, oy)
+        cache = getattr(self, "_ext_cache", None)
+        if cache is None:
+            cache = self._ext_cache = {}
+        if cache.get("key") != key:
+            extra_h = max(0, fh - (oy + S.HEIGHT))
+            cache.clear()
+            cache["key"] = key
+            cache["sky"] = art.dim_sprite(
+                art.build_sky_ext(S.NEBULA_A, seed=5, watch=True,
+                                  fw=fw, fh=fh, ox=ox, oy=oy), 0.78)
+            cache["colony"] = art.dim_sprite(
+                art.build_colony(width=fw, cx=fw // 2, extra_h=extra_h), 0.78)
+        return cache
+
+    def draw_frame(self, frame: pygame.Surface, origin: tuple[int, int]) -> None:
+        fw, fh = frame.get_size()
+        ox, oy = origin
+        ext = self._workshop_ext((fw, fh, ox, oy))
+        frame.blit(ext["sky"], (0, 0))
+        art.blit_glow(frame, ox + S.WIDTH / 2, oy + S.HEIGHT - 34, 200, S.AMBER, 9)
+        self.stars.draw(frame, self.t, frame=(fw, fh))
+        art.blit_planet(frame, self.planet, ox + 522, oy + 98)
+        colony = ext["colony"]
+        frame.blit(colony, (0, oy + S.HEIGHT - art.build_colony().get_height()))
+        art.draw_docked_ship(frame, ox + 448, oy + 330, self.t)
+        art.draw_beacon(frame, self.t, ox + S.WIDTH / 2, oy + S.HEIGHT - 4, self.beacon)
+        art.draw_foreground_ext(frame, self.t, fw, fh, ox, oy, alpha_scale=0.95)
+        # Full-frame modal wash behind the workshop panel.
+        wash = pygame.Surface((fw, fh), pygame.SRCALPHA)
+        wash.fill((*S.VOID, 188))
+        frame.blit(wash, (0, 0))
+
+    def draw_overlay(self, surf: pygame.Surface) -> None:
+        self.panel.draw(surf, shade=False)
 
     def draw(self, surf: pygame.Surface) -> None:
         surf.blit(self.sky, (0, 0))

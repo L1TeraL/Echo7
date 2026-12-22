@@ -132,7 +132,12 @@ class Atmosphere:
                 self.next_bolt = self.rng.uniform(low, high)
                 self.flash = 1.0
                 self.bolt = self._make_bolt()
-                scene.sfx("hit", 0.12 if self.day == 3 else 0.07)
+                # Thunder follows the visual strike: close crack on day 3,
+                # distant rumble behind the archive rain on day 2.
+                if self.day == 3:
+                    scene.sfx("thunder_near", 0.55)
+                else:
+                    scene.sfx("thunder_far", 0.34)
                 scene.fx.shake.add(0.06, direction=math.pi / 2)
 
         if self.day == 3 and self.rng.random() < dt * 0.55:
@@ -140,6 +145,9 @@ class Atmosphere:
             sx = self.rng.uniform(0, VIEW_W)
             scene.fx.spark(sx + scene.camera.x, scene.camera.y + self.rng.uniform(0, 24),
                            S.AMBER_DIM, 2, 24, 0.4, 1)
+            if self.rng.random() < 0.35:
+                # Stressed hull shudders: low metal groan under the tremor.
+                scene.sfx("hull_groan", 0.32)
 
         if scene.state == "play":
             self._emit(dt, scene)

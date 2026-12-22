@@ -9,9 +9,11 @@ import pygame
 from . import arena as A
 from . import arena_art as AA
 from . import art
+from . import campaign
 from . import cutscene_art
 from . import environment
 from . import font
+from . import frame as F
 from . import progression
 from . import settings as S
 from . import story
@@ -32,6 +34,10 @@ from .entities import (
 )
 from .fx import Fx, Ring, Starfield, explosion_burst
 from .waves import LEVEL_BY_INDEX, LevelConfig, Spawner
+from .chapter2.weapons import (
+    BeamState, draw_beam, draw_gravity_pulls, spawn_gravity_pull,
+    update_beam, update_gravity_pulls,
+)
 
 
 # --- Dialogue layout (FR-4) -----------------------------------------------
@@ -138,6 +144,56 @@ def letterbox(surf: pygame.Surface, top: int, bottom: int) -> None:
     pygame.draw.line(surf, S.CYAN_DARK, (0, S.HEIGHT - bottom), (S.WIDTH, S.HEIGHT - bottom))
 
 
+def letterbox_frame(frame: pygame.Surface, top: int, bottom: int,
+                    origin: tuple[int, int]) -> None:
+    """Full-width cinematic bars spanning from the extended frame's edges.
+
+    The safe 640x360 crop then shows exactly ``top``/``bottom`` rows while
+    the margins above and below are filled with the same bars (no seam).
+    """
+    fw, fh = frame.get_size()
+    ox, oy = origin
+    top_h = oy + int(top)
+    bot_y = fh - (oy + int(bottom))
+    if top_h > 0:
+        pygame.draw.rect(frame, S.VOID, (0, 0, fw, top_h))
+        pygame.draw.line(frame, S.CYAN_DARK, (0, top_h - 1), (fw, top_h - 1))
+    if bot_y < fh:
+        pygame.draw.rect(frame, S.VOID, (0, bot_y, fw, fh - bot_y))
+        pygame.draw.line(frame, S.CYAN_DARK, (0, bot_y), (fw, bot_y))
+
+
+def frame_shade(frame: pygame.Surface, color, alpha: int) -> None:
+    """Full-frame translucent wash (keeps modal dims seamless in margins)."""
+    if alpha <= 0:
+        return
+    overlay = pygame.Surface(frame.get_size(), pygame.SRCALPHA)
+    overlay.fill((*color, int(alpha)))
+    frame.blit(overlay, (0, 0))
+
+
+def frame_hlines(frame: pygame.Surface, color, y_virtual: int, height: int,
+                 origin: tuple[int, int]) -> None:
+    ox, oy = origin
+    fw = frame.get_width()
+    pygame.draw.rect(frame, color, (0, oy + int(y_virtual), fw, int(height)))
+
+
+def frame_cover_layer(frame: pygame.Surface, layer: pygame.Surface,
+                      temp: pygame.Surface) -> None:
+    """Cover-scale a 640x360 paint layer onto the extended frame seamlessly."""
+    fw, fh = frame.get_size()
+    sw, sh = layer.get_size()
+    if (sw, sh) == (fw, fh):
+        frame.blit(layer, (0, 0))
+        return
+    w, h, off_x, off_y = F.cover_scale((sw, sh), (fw, fh))
+    if temp.get_size() != (w, h):
+        temp = pygame.Surface((w, h), 0, 32)
+    pygame.transform.scale(layer, (w, h), temp)
+    frame.blit(temp, (-off_x, -off_y))
+
+
 def speaker_color(portrait: str):
     return {
         "sova": S.CYAN,
@@ -145,6 +201,9 @@ def speaker_color(portrait: str):
         "shepherd": S.HUD_MAGENTA,
         "harvester": S.HUD_RED,
         "static": S.HUD_MUTED,
+        "leviathan": S.HUD_MAGENTA,
+        "fortress": S.HUD_RED,
+        "distorter": S.CYAN,
     }.get(portrait, S.WHITE)
 
 
@@ -154,6 +213,9 @@ SPEAKER_NAMES = {
     "shepherd": "ПАСТЫРЬ",
     "harvester": "СБОРЩИК",
     "static": "СИГНАЛ",
+    "leviathan": "ПРЕДВОДИТЕЛЬ",
+    "fortress": "ПАНЦИРНАЯ КРЕПОСТЬ",
+    "distorter": "ИСКАЖАТЕЛЬ",
 }
 
 
@@ -271,6 +333,7 @@ class TitleScene(Scene):
             ("chroma", "ХРОМ. АБЕРРАЦИЯ"),
             ("grain", "ЗЕРНО ПЛЁНКИ"),
             ("scanlines", "СКАН-ЛИНИИ"),
+            ("sound", "ЗВУК"),
         )
         self.selected = 0
         self.blink = 0.0
@@ -291,14 +354,20 @@ class TitleScene(Scene):
     def _setting_on(self, key: str) -> bool:
         if key == "scanlines":
             return bool(self.app.scanlines_on)
+        if key == "sound":
+            return not bool(getattr(self.app.audio, "muted", False))
         return bool(self.app.quality.get(key, True))
 
     def _toggle_setting(self, key: str) -> None:
         if key == "scanlines":
             self.app.scanlines_on = not self.app.scanlines_on
+        elif key == "sound":
+            muted = self.app.audio.toggle_mute()
+            self.app.toast = "ЗВУК ВЫКЛЮЧЕН" if muted else "ЗВУК ВКЛЮЧЁН"
+            self.app.toast_t = 1.4
         else:
             self.app.quality[key] = not bool(self.app.quality.get(key, True))
-        self.app.audio.play("ui")
+        self.app.audio.play("ui_toggle")
 
     def _new_meteor(self, initial: bool = False):
         """A small fast shooting star cutting a random diagonal."""
@@ -324,7 +393,8 @@ class TitleScene(Scene):
         }
 
     def on_enter(self) -> None:
-        self.app.audio.music("menu")
+        self.app.audio.music("title")
+        self.app.audio.ambience("colony")
         self.rebuild_options()
 
     def handle_event(self, event) -> None:
@@ -338,24 +408,24 @@ class TitleScene(Scene):
             elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
                 if self.confirm_choice == 1:
                     self.confirm_new_game = False
-                    self.app.audio.play("ui_big")
+                    self.app.audio.play("ui_confirm")
                     self.app.new_game()
                 else:
                     self.confirm_new_game = False
-                    self.app.audio.play("ui")
+                    self.app.audio.play("ui_back")
             elif event.key in (pygame.K_ESCAPE, pygame.K_q):
                 self.confirm_new_game = False
-                self.app.audio.play("ui")
+                self.app.audio.play("ui_back")
             return
         if self.help_open:
             if event.key in (pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_SPACE, pygame.K_h):
                 self.help_open = False
-                self.app.audio.play("ui")
+                self.app.audio.play("ui_back")
             return
         if self.settings_open:
             if event.key in (pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_SPACE, pygame.K_BACKSPACE):
                 self.settings_open = False
-                self.app.audio.play("ui")
+                self.app.audio.play("ui_back")
             elif event.key in (pygame.K_UP, pygame.K_w):
                 self.settings_index = (self.settings_index - 1) % len(self.setting_items)
                 self.app.audio.play("ui")
@@ -383,7 +453,10 @@ class TitleScene(Scene):
 
     def activate(self) -> None:
         choice = self.options[self.selected]
-        self.app.audio.play("ui_big")
+        if choice == "ВЫХОД":
+            self.app.audio.play("ui_back")
+        else:
+            self.app.audio.play("ui_confirm")
         if choice == "ПРОДОЛЖИТЬ ВАХТУ":
             self.app.continue_game()
         elif choice == "НОВАЯ ИГРА":
@@ -424,20 +497,26 @@ class TitleScene(Scene):
                 m.update(self._new_meteor())
         self.blink = (self.blink + dt) % 1.0
 
-    def draw(self, surf: pygame.Surface) -> None:
-        # Pitch-dark beacon scene, cutscene style: the sky is almost black,
-        # the colony is a silhouette and the lighthouse is the only light.
-        surf.blit(self.sky, (0, 0))
-        art.blit_glow(surf, S.WIDTH / 2, S.HEIGHT - 34, 200, S.AMBER, 14)
-        self.stars.draw(surf, self.t)
-        for m in self.meteors:
-            art.draw_fast_meteor(surf, m["trail"], m["ttl"], m["alive"])
-        art.blit_planet(surf, self.planet, 522, 98)
-        surf.blit(self.colony, (0, S.HEIGHT - self.colony.get_height()))
-        art.draw_docked_ship(surf, 448, 330, self.t)
-        art.draw_beacon(surf, self.t, S.WIDTH / 2, S.HEIGHT - 4, self.beacon)
-        art.draw_foreground(surf, self.t, alpha_scale=0.95)
+    def _title_ext(self, ctx):
+        fw, fh, ox, oy = ctx
+        key = (fw, fh, ox, oy)
+        cache = getattr(self, "_ext_cache", None)
+        if cache is None:
+            cache = self._ext_cache = {}
+        if cache.get("key") != key:
+            extra_h = max(0, fh - (oy + S.HEIGHT))
+            cache.clear()
+            cache["key"] = key
+            cache["sky"] = art.dim_sprite(
+                art.build_sky_ext(S.NEBULA_A, seed=5, watch=True,
+                                  fw=fw, fh=fh, ox=ox, oy=oy), 0.92)
+            cache["colony"] = art.build_colony(width=fw, cx=fw // 2, extra_h=extra_h)
+        return cache
 
+    def _modal_open(self) -> bool:
+        return self.help_open or self.settings_open or self.confirm_new_game
+
+    def _draw_title_ui(self, surf: pygame.Surface, with_band: bool = True) -> None:
         art.draw_title_logo(surf, self.t, S.WIDTH / 2)
         font.draw(surf, "ПОСЛЕДНИЙ СВЕТ", S.WIDTH / 2, 110, S.WHITE, 2, "center", shadow=S.INK)
         font.draw(surf, "МАЯК ГОРИТ, ПОКА МЫ ПОМНИМ", S.WIDTH / 2, 136, S.STEEL, 1,
@@ -459,18 +538,74 @@ class TitleScene(Scene):
         unlocked = self.app.progress["unlocked"]
         endings = len(self.app.progress.get("endings", []))
         band_h = 46
-        band = pygame.Surface((S.WIDTH, band_h), pygame.SRCALPHA)
-        for i in range(band_h):
-            a = int(22 + 178 * (i / (band_h - 1)) ** 1.7)
-            pygame.draw.line(band, (*S.VOID, a), (0, i), (S.WIDTH, i))
-        surf.blit(band, (0, S.HEIGHT - band_h))
+        if with_band:
+            band = pygame.Surface((S.WIDTH, band_h), pygame.SRCALPHA)
+            for i in range(band_h):
+                a = int(22 + 178 * (i / (band_h - 1)) ** 1.7)
+                pygame.draw.line(band, (*S.VOID, a), (0, i), (S.WIDTH, i))
+            surf.blit(band, (0, S.HEIGHT - band_h))
         sparks = progression.sparks(self.app.progress)
         font.draw(surf, f"СЧЁТ {self.app.progress['best_score']:06d}   ОСКОЛКИ {self.app.progress['best_shards']}   ИСКРЫ {sparks}   КОНЦОВКИ {endings}/3",
                   10, S.HEIGHT - 23, S.STEEL, shadow=S.INK)
-        font.draw(surf, f"ОТКРЫТО ВАХТ: {unlocked}/{S.WATCH_COUNT}", S.WIDTH - 10, S.HEIGHT - 23, S.STEEL, 1, "right", shadow=S.INK)
+        font.draw(surf, f"ОТКРЫТО ВАХТ: {unlocked}/{campaign.total_watches()}", S.WIDTH - 10, S.HEIGHT - 23, S.STEEL, 1, "right", shadow=S.INK)
         if int(self.t * 2) % 2 == 0:
             font.draw(surf, "↑↓ ВЫБОР   ENTER ОК   H ПОМОЩЬ   M ЗВУК   F2 ТЕСТ", S.WIDTH / 2, S.HEIGHT - 12, S.CYAN_DIM, 1, "center")
 
+    def draw_frame(self, frame: pygame.Surface, origin: tuple[int, int]) -> None:
+        fw, fh = frame.get_size()
+        ox, oy = origin
+        ext = self._title_ext((fw, fh, ox, oy))
+        frame.blit(ext["sky"], (0, 0))
+        art.blit_glow(frame, fw / 2, oy + S.HEIGHT - 34, 200, S.AMBER, 14)
+        self.stars.draw(frame, self.t, frame=(fw, fh))
+        for m in self.meteors:
+            trail = [[p[0] + ox, p[1] + oy, p[2]] for p in m["trail"]]
+            art.draw_fast_meteor(frame, trail, m["ttl"], m["alive"])
+        art.blit_planet(frame, self.planet, ox + 522, oy + 98)
+        frame.blit(ext["colony"], (0, oy + S.HEIGHT - self.colony.get_height()))
+        art.draw_docked_ship(frame, ox + 448, oy + 330, self.t)
+        art.draw_beacon(frame, self.t, ox + S.WIDTH / 2, oy + S.HEIGHT - 4, self.beacon)
+        art.draw_foreground_ext(frame, self.t, fw, fh, ox, oy, alpha_scale=0.95)
+        # bottom stats band continuing smoothly to the frame's bottom edge
+        band_h = 46
+        band = ext.get("band")
+        if band is None:
+            band = pygame.Surface((S.WIDTH, band_h), pygame.SRCALPHA)
+            for i in range(band_h):
+                a = int(22 + 178 * (i / (band_h - 1)) ** 1.7)
+                pygame.draw.line(band, (*S.VOID, a), (0, i), (S.WIDTH, i))
+            ext["band"] = band
+        F.vshade_bottom(frame, band, oy, band_h)
+        if self._modal_open():
+            alpha = 205 if self.help_open else (150 if self.settings_open else 175)
+            frame_shade(frame, S.VOID, alpha)
+
+    def draw_overlay(self, surf: pygame.Surface) -> None:
+        if self._modal_open():
+            if self.help_open:
+                self.draw_help(surf, shade=False)
+            elif self.settings_open:
+                self.draw_settings(surf, shade=False)
+            else:
+                self.draw_new_game_confirm(surf, shade=False)
+            return
+        self._draw_title_ui(surf, with_band=False)
+
+    def draw(self, surf: pygame.Surface) -> None:
+        # Pitch-dark beacon scene, cutscene style: the sky is almost black,
+        # the colony is a silhouette and the lighthouse is the only light.
+        surf.blit(self.sky, (0, 0))
+        art.blit_glow(surf, S.WIDTH / 2, S.HEIGHT - 34, 200, S.AMBER, 14)
+        self.stars.draw(surf, self.t)
+        for m in self.meteors:
+            art.draw_fast_meteor(surf, m["trail"], m["ttl"], m["alive"])
+        art.blit_planet(surf, self.planet, 522, 98)
+        surf.blit(self.colony, (0, S.HEIGHT - self.colony.get_height()))
+        art.draw_docked_ship(surf, 448, 330, self.t)
+        art.draw_beacon(surf, self.t, S.WIDTH / 2, S.HEIGHT - 4, self.beacon)
+        art.draw_foreground(surf, self.t, alpha_scale=0.95)
+
+        self._draw_title_ui(surf, with_band=True)
         if self.help_open:
             self.draw_help(surf)
         if self.settings_open:
@@ -478,10 +613,11 @@ class TitleScene(Scene):
         if self.confirm_new_game:
             self.draw_new_game_confirm(surf)
 
-    def draw_new_game_confirm(self, surf: pygame.Surface) -> None:
-        shade = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
-        shade.fill((*S.VOID, 175))
-        surf.blit(shade, (0, 0))
+    def draw_new_game_confirm(self, surf: pygame.Surface, shade: bool = True) -> None:
+        if shade:
+            wash = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
+            wash.fill((*S.VOID, 175))
+            surf.blit(wash, (0, 0))
         box = pygame.Rect(120, 92, 400, 170)
         chamfer_panel(surf, box, S.DEEP, 238, S.CYAN_DIM, 4, S.AMBER)
         font.draw(surf, "НОВАЯ ИГРА", box.centerx, box.y + 14, S.AMBER, 1,
@@ -512,10 +648,11 @@ class TitleScene(Scene):
         font.draw(surf, "ОТМЕНА НИЧЕГО НЕ МЕНЯЕТ",
                   box.centerx, box.bottom - 18, S.CYAN_DIM, 1, "center")
 
-    def draw_settings(self, surf: pygame.Surface) -> None:
-        shade = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
-        shade.fill((*S.VOID, 150))
-        surf.blit(shade, (0, 0))
+    def draw_settings(self, surf: pygame.Surface, shade: bool = True) -> None:
+        if shade:
+            wash = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
+            wash.fill((*S.VOID, 150))
+            surf.blit(wash, (0, 0))
         box = pygame.Rect(160, 96, 320, 158)
         chamfer_panel(surf, box, S.DEEP, 236, S.CYAN_DIM, 4, S.AMBER)
         font.draw(surf, "КАЧЕСТВО КАРТИНКИ", box.centerx, box.y + 12, S.AMBER, 1, "center", shadow=S.INK)
@@ -534,10 +671,11 @@ class TitleScene(Scene):
         font.draw(surf, "↑↓ — ВЫБОР   ←→/ENTER — ПЕРЕКЛ.   ESC — НАЗАД",
                   box.centerx, box.bottom - 18, S.STEEL_MID, 1, "center")
 
-    def draw_help(self, surf: pygame.Surface) -> None:
-        shade = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
-        shade.fill((*S.VOID, 205))
-        surf.blit(shade, (0, 0))
+    def draw_help(self, surf: pygame.Surface, shade: bool = True) -> None:
+        if shade:
+            wash = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
+            wash.fill((*S.VOID, 205))
+            surf.blit(wash, (0, 0))
         r = panel(surf, (40, 26, S.WIDTH - 80, S.HEIGHT - 52), 235, S.CYAN)
         font.draw(surf, "УПРАВЛЕНИЕ", S.WIDTH / 2, 42, S.AMBER, 2, "center")
         rows = [
@@ -547,20 +685,18 @@ class TitleScene(Scene):
             ("МЫШЬ", "ПРИЦЕЛ 360 ГРАДУСОВ"),
             ("SHIFT", "РЫВОК (НЕУЯЗВИМОСТЬ)"),
             ("CTRL / X", "ТОЧНЫЙ ХОД"),
-            ("1–4 — СМЕНА ОРУЖИЯ", "В АКТИВНОМ БОЮ"),
+            ("1–5 — СМЕНА ОРУЖИЯ", "В АКТИВНОМ БОЮ"),
             ("P", "ПАУЗА"),
             ("Q", "ВЫХОД В МЕНЮ ИЗ ПАУЗЫ"),
             ("M", "ЗВУК"),
             ("ESC", "НАЗАД / ПАУЗА / ПРОПУСК / В МЕНЮ"),
             ("F2", "ВЫБОР УРОВНЯ (ВРЕМЕННО)"),
         ]
-        y = 78
+        y = 82
         for keys, what in rows:
             font.draw(surf, keys, 64, y, S.CYAN)
             font.draw(surf, what, 228, y, S.STEEL)
             y += 18
-        font.draw(surf, "ЦЕЛЬ: НЕ ДАЙ СЕМЕНАМ И ЖНЕЦАМ ДОСТИЧЬ КОЛОНИИ.", 64, y + 10, S.WHITE)
-        font.draw(surf, "КОМБО РАСТЁТ БЕЗ УРОНА. ОСКОЛКИ ПАМЯТИ МЕНЯЮТ ФИНАЛ.", 64, y + 24, S.HUD_MUTED)
         font.draw(surf, "ENTER — НАЗАД", S.WIDTH / 2, S.HEIGHT - 44, S.AMBER, 1, "center")
 
 
@@ -586,9 +722,27 @@ class DialogueScene(Scene):
         self.stars = Starfield(seed=19, density=0.8)
         self._typed_since_blip = 0
 
+    def _cue_current_line(self) -> None:
+        """Attach sound to the line that is now on screen (once per line)."""
+        if not self.lines:
+            return
+        line = self.line
+        cue = getattr(self.app.audio, "cue_dialogue_line", None)
+        if callable(cue):
+            cue(line.text, line.portrait)
+
     def on_enter(self) -> None:
         if self.music:
             self.app.audio.music(self.music)
+        self.app.audio.ambience("colony")
+        self.app.audio.set_duck("scene", True)
+        self._cue_current_line()
+
+    def on_exit(self) -> None:
+        self.app.audio.set_duck("scene", False)
+        stop = getattr(self.app.audio, "stop_voice", None)
+        if callable(stop):
+            stop()
 
     @property
     def line(self) -> story.Line:
@@ -615,11 +769,15 @@ class DialogueScene(Scene):
         self.index += 1
         self.revealed = 0
         self.app.audio.play("ui")
+        self._cue_current_line()
 
     def finish(self) -> None:
         if self.done:
             return
         self.done = True
+        stop = getattr(self.app.audio, "stop_voice", None)
+        if callable(stop):
+            stop()
         if self.on_done:
             self.on_done()
 
@@ -631,7 +789,57 @@ class DialogueScene(Scene):
             before = int(self.revealed)
             self.revealed = min(total, self.revealed + dt * 44.0)
             if int(self.revealed) != before and int(self.revealed) % 3 == 0:
-                self.app.audio.play("type", 0.5)
+                voice_busy = getattr(self.app.audio, "voice_active", None)
+                if not (callable(voice_busy) and voice_busy()):
+                    self.app.audio.play("type", 0.32)
+
+    def _dialogue_ext(self, ctx):
+        fw, fh, ox, oy = ctx
+        key = (fw, fh, ox, oy)
+        cache = getattr(self, "_ext_cache", None)
+        if cache is None:
+            cache = self._ext_cache = {}
+        if cache.get("key") != key:
+            extra_h = max(0, fh - (oy + S.HEIGHT))
+            cache.clear()
+            cache["key"] = key
+            cache["sky"] = art.build_sky_ext(S.NEBULA_B, seed=21, fw=fw, fh=fh, ox=ox, oy=oy)
+            cache["colony"] = art.build_colony(width=fw, cx=fw // 2, extra_h=extra_h)
+            cache["beam"] = art.build_beam_ext(oy + S.HEIGHT)
+        return cache
+
+    def draw_frame(self, frame: pygame.Surface, origin: tuple[int, int]) -> None:
+        fw, fh = frame.get_size()
+        ox, oy = origin
+        ext = self._dialogue_ext((fw, fh, ox, oy))
+        frame.blit(ext["sky"], (0, 0))
+        drift_x = math.sin(self.t * 0.16) * 5.0
+        drift_y = math.cos(self.t * 0.11) * 2.0
+        art.blit_planet(frame, self.planet, ox + int(538 + drift_x), oy + int(62 + drift_y))
+        pulse = 0.84 + 0.16 * math.sin(self.t * 1.7)
+        beam = ext["beam"]
+        beam.set_alpha(int(max(0, min(255, 80 * pulse))))
+        frame.blit(beam, (ox + S.WIDTH // 2 - beam.get_width() // 2, 0))
+        art.blit_glow(frame, ox + S.WIDTH / 2, oy + S.GROUND_Y - 12, 48, S.AMBER, 74 + int(28 * pulse))
+        art.blit_glow(frame, ox + S.WIDTH / 2, oy + S.GROUND_Y - 14, 18, S.AMBER_HOT, 130 + int(50 * pulse))
+        frame.blit(ext["colony"], (0, oy + S.HEIGHT - self.colony.get_height()))
+        art.draw_light_shafts(frame, self.t, S.AMBER, intensity=9, origin=(ox + 486, oy - 26))
+        self.stars.draw(frame, self.t, frame=(fw, fh))
+        frame_shade(frame, S.VOID, 44)
+        art.draw_foreground_ext(frame, self.t, fw, fh, ox, oy, alpha_scale=0.9)
+        bot_h = dialogue_bottom_height(self.line)
+        letterbox_frame(frame, 26, bot_h, origin)
+
+    def draw_overlay(self, surf: pygame.Surface) -> None:
+        if self.title:
+            font.draw(surf, self.title, 8, 8, S.AMBER, 1)
+        if self.subtitle:
+            font.draw(surf, self.subtitle, S.WIDTH - 8, 8, S.HUD_MUTED, 1, "right")
+        draw_dialogue_box(
+            surf, self.line, self.revealed, self.t,
+            index=self.index, total=len(self.lines),
+            bottom_h=dialogue_bottom_height(self.line),
+        )
 
     def draw(self, surf: pygame.Surface) -> None:
         drift_x = math.sin(self.t * 0.16) * 5.0
@@ -711,7 +919,21 @@ class CutsceneScene(DialogueScene):
         return self.line.shot or self.shot
 
     def on_enter(self) -> None:
-        super().on_enter()
+        canon = str(self.music or "")
+        if canon == "ending":
+            canon = "ending_true"
+        if canon.startswith("ending_"):
+            kind = canon.split("_", 1)[1]
+            if kind == "silence":
+                self.app.audio.stop_ambience()
+            else:
+                self.app.audio.ambience("colony")
+            self.app.audio.music(canon)
+            self.app.audio.set_duck("scene", True)
+            self.app.audio.play(f"beacon_{kind}", 0.55)
+            self._cue_current_line()
+        else:
+            super().on_enter()
         self.fx.flash = 0.5
         self.fx.flash_color = S.WHITE
 
@@ -726,6 +948,7 @@ class CutsceneScene(DialogueScene):
         self.fx.flash = max(self.fx.flash, 0.35)
         self.fx.flash_color = S.CYAN if self.line.portrait != "shepherd" else S.MAGENTA
         self.app.audio.play("ui")
+        self._cue_current_line()
 
     def update(self, dt: float) -> None:
         super().update(dt)
@@ -952,6 +1175,76 @@ class CutsceneScene(DialogueScene):
             surf.blit(wash, (0, 0))
 
     # -- frame ---------------------------------------------------------
+    def _paint_layer(self, layer: pygame.Surface) -> None:
+        """Paint the full staged 640x360 picture (no UI) into ``layer``."""
+        layer.blit(self.backdrop_surface, (0, 0))
+        self._draw_stage(layer, self.stage)
+        art.draw_foreground(layer, self.t, alpha_scale=0.84)
+        self.fx.draw(layer)
+
+    def _cut_ext(self, ctx):
+        fw, fh, ox, oy = ctx
+        key = (fw, fh)
+        cache = getattr(self, "_ext_cache", None)
+        if cache is None:
+            cache = self._ext_cache = {}
+        if cache.get("key") != key:
+            cache.clear()
+            cache["key"] = key
+            cache["layer"] = pygame.Surface((S.WIDTH, S.HEIGHT), 0, 32)
+            w, h, _, _ = F.cover_scale((S.WIDTH, S.HEIGHT), (fw, fh))
+            cache["scaled"] = pygame.Surface((w, h), 0, 32)
+            scan = art.build_scanlines(fw, fh, 3)
+            scan.set_alpha(26)
+            cache["scanlines"] = scan
+        return cache
+
+    def draw_frame(self, frame: pygame.Surface, origin: tuple[int, int]) -> None:
+        fw, fh = frame.get_size()
+        ox, oy = origin
+        ext = self._cut_ext((fw, fh, ox, oy))
+        layer = ext["layer"]
+        layer.fill(S.VOID)
+        self._paint_layer(layer)
+        # Cover-scale the staged picture so backdrop, washes, stage and
+        # foreground remain one coherent image across the whole frame.
+        w, h, off_x, off_y = F.cover_scale((S.WIDTH, S.HEIGHT), (fw, fh))
+        scaled = ext["scaled"]
+        if scaled.get_size() != (w, h):
+            scaled = pygame.Surface((w, h), 0, 32)
+            ext["scaled"] = scaled
+        pygame.transform.scale(layer, (w, h), scaled)
+        frame.blit(scaled, (-off_x, -off_y))
+        frame.blit(ext["scanlines"], (0, 0))
+        if self.fx.flash > 0:
+            alpha = int(90 * self.fx.flash)
+            if alpha > 0:
+                frame_shade(frame, self.fx.flash_color, alpha)
+        if self.flash_t > 0:
+            alpha = int(70 * (self.flash_t / 0.16))
+            if alpha > 0:
+                frame_shade(frame, S.WHITE, alpha)
+        bot_h = dialogue_bottom_height(self.line)
+        letterbox_frame(frame, 26, bot_h, origin)
+
+    def draw_overlay(self, surf: pygame.Surface) -> None:
+        top_h = 26
+        bot_h = dialogue_bottom_height(self.line)
+        if self.title:
+            font.draw(surf, self.title, 8, 8, S.AMBER, 1)
+        if self.subtitle:
+            font.draw(surf, self.subtitle, S.WIDTH - 8, 8, S.HUD_MUTED, 1, "right")
+        font.draw(surf, "ЭХО-7 · ЗАПИСЬ СМОТРИТЕЛЯ", S.WIDTH // 2, 17, S.STEEL_DARK, 1, "center")
+        if self.line.portrait == "static" and int(self.t * 18) % 3 == 0:
+            glitch = pygame.Surface((S.WIDTH, 3), pygame.SRCALPHA)
+            glitch.fill((*S.CYAN, 50))
+            stop_y = max(top_h + 1, S.HEIGHT - bot_h - 1)
+            surf.blit(glitch, (0, random.randrange(top_h, stop_y)))
+        draw_dialogue_box(
+            surf, self.line, self.revealed, self.t,
+            index=self.index, total=len(self.lines), bottom_h=bot_h,
+        )
+
     def draw(self, surf: pygame.Surface) -> None:
         surf.blit(self.backdrop_surface, (0, 0))
         self._draw_stage(surf, self.stage)
@@ -1040,7 +1333,10 @@ class PlayScene(Scene):
             dash_cooldown_mult=ship["dash_cd_mult"],
             shield_cap=ship["shield_cap"],
             start_shield=ship["start_shield"],
+            **progression.player_mod_kwargs(app.progress),
         )
+        self.beam_state = BeamState()
+        self.gravity_pulls: list = []
         # Armor adds directly to this watch's base hull; LEVELS stays untouched.
         self.player.max_hull = level.player_hull + ship["armor_bonus"]
         self.player.hull = self.player.max_hull
@@ -1111,6 +1407,14 @@ class PlayScene(Scene):
         self.radio_line: tuple[str, str] | None = None
         self.radio_t = 0.0
         self.radio_queue: list[tuple[str, str]] = []
+        # Runtime-only audio state (never serialised): critical alarms, dash
+        # readiness edge detection and boss-intro line cues.
+        self._hull_crit = False
+        self._hull_alarm_t = 0.0
+        self._colony_crit = False
+        self._colony_alarm_t = 0.0
+        self._dash_was_cooling = False
+        self._boss_intro_cued = -1
         self.finale_t = 0.0
         self.finish_reason = ""
         self.shots = 0
@@ -1144,8 +1448,24 @@ class PlayScene(Scene):
     def arena_anchor(self) -> pygame.Vector2:
         return pygame.Vector2(A.ARENA_ANCHOR)
 
+    _WEAPON_SHOOT = {
+        "impulse": "shoot_impulse",
+        "fan": "shoot_fan",
+        "lancet": "shoot_lancet",
+        "plasma": "shoot_plasma",
+        "beam": "shoot_beam",
+    }
+
     def sfx(self, name: str, volume: float = 0.55) -> None:
+        if name == "shoot":
+            weapon = getattr(getattr(self, "player", None), "weapon", "impulse")
+            name = self._WEAPON_SHOOT.get(weapon, "shoot_impulse")
         self.app.audio.play(name, volume)
+
+    def _radio_started(self, text: str, who: str) -> None:
+        cue = getattr(self.app.audio, "radio_cue", None)
+        if callable(cue):
+            cue(text, who, hold=self.radio_t)
 
     def radio(self, text: str, who: str = "sova", duration: float | None = None) -> None:
         if self.radio_line is not None:
@@ -1153,6 +1473,7 @@ class PlayScene(Scene):
             return
         self.radio_line = (text, who)
         self.radio_t = duration or max(2.2, len(text) * 0.055)
+        self._radio_started(text, who)
 
     def spawn_meteor(self, x, size="medium", speed=None, drift=None) -> None:
         if speed is None:
@@ -1192,12 +1513,14 @@ class PlayScene(Scene):
         self.arena_camera = self.arena.camera
         self.camera = self.arena.camera
         self.arena_time = 0.0
-        self.sfx("warning")
-        self.app.audio.music("boss")
+        self.sfx("alarm_boss", 0.62)
+        self.app.audio.music("boss_intro")
+        self._music_key = "boss_intro"
         self.boss_intro_lines = list(story.BOSS_INTROS.get(kind, story.BOSS_LINES.get(kind, ())))
         self.boss_intro_index = 0
         self.boss_intro_reveal = 0.0
         self.boss_intro_hold = 0.0
+        self._boss_intro_cued = -1
         self.state = "boss_intro"
         self.state_t = 0.0
         self.fx.flash = max(self.fx.flash, 0.7)
@@ -1263,6 +1586,10 @@ class PlayScene(Scene):
         if entry:
             self.radio(entry, "sova", 3.0)
         self.sfx("boss_phase")
+        # The Shepherd's third phase exposes its core: mark vulnerability with
+        # its own cue, distinct from the phase hit and from guard shimmer.
+        if kind == "shepherd" and phase >= 3:
+            self.sfx("core_open", 0.5)
         self.fx.flash = max(self.fx.flash, 0.45)
         self.fx.shake.add(0.5)
         self.fx.rings.append(Ring(boss.pos.x, boss.pos.y, 96, 0.65, S.MAGENTA, 2))
@@ -1291,6 +1618,12 @@ class PlayScene(Scene):
         if line is None:
             self.finish_boss_intro()
             return
+        if self._boss_intro_cued != self.boss_intro_index:
+            self._boss_intro_cued = self.boss_intro_index
+            cue = getattr(self.app.audio, "cue_dialogue_line", None)
+            if callable(cue):
+                cue(line.text, line.portrait)
+                self._boss_intro_cued = self.boss_intro_index
         # Boss stays off the vertical playfield while the dialogue plays.
         if self.boss is not None:
             self.boss.t += dt
@@ -1298,7 +1631,9 @@ class PlayScene(Scene):
         before = int(self.boss_intro_reveal)
         self.boss_intro_reveal = min(len(line.text), self.boss_intro_reveal + dt * 40.0)
         if int(self.boss_intro_reveal) // 3 != before // 3:
-            self.sfx("type", 0.4)
+            voice_busy = getattr(self.app.audio, "voice_active", None)
+            if not (callable(voice_busy) and voice_busy()):
+                self.sfx("type", 0.32)
         if self.boss_intro_reveal >= len(line.text):
             self.boss_intro_hold += dt
             if self.boss_intro_hold > 1.6 + min(2.2, len(line.text) * 0.02):
@@ -1333,6 +1668,9 @@ class PlayScene(Scene):
         self.boss_intro_index = 0
         self.boss_intro_reveal = 0.0
         self.boss_intro_hold = 0.0
+        stop = getattr(self.app.audio, "stop_voice", None)
+        if callable(stop):
+            stop()
         if self.boss is None:
             self.state = "play"
             self.state_t = 0.0
@@ -1366,7 +1704,12 @@ class PlayScene(Scene):
         self.boss_warn = 0.0
         self.fx.flash = max(self.fx.flash, 0.35)
         self.fx.shake.add(0.18)
-        self.sfx("warning", 0.6)
+        # Alarm (boss_intro) -> warp opening -> materialisation: every cue is
+        # tied to its existing transition beat; the colony ambience gives way
+        # to the orbital arena bed and colony alarms stay silent from here.
+        self.sfx("warp_enter", 0.62)
+        self.app.audio.ambience("arena")
+        self._sync_music()
         self._sync_cursor()
 
     def update_arena_enter(self, dt: float) -> None:
@@ -1408,17 +1751,19 @@ class PlayScene(Scene):
             self.fx.rings.append(Ring(ax, ay, 110, 0.75, S.MAGENTA, 2))
             self.fx.rings.append(Ring(ax, ay, 58, 0.55, S.AMBER, 2))
             self.fx.flash = max(self.fx.flash, 0.22)
-            self.sfx("boss_phase", 0.45)
+            self.sfx("warp_pulse", 0.55)
         elif self._arena_fx_step == 1 and p >= 0.48:
             self._arena_fx_step = 2
             ax, ay = A.ARENA_ANCHOR
             self.fx.rings.append(Ring(ax, ay, 190, 0.8, S.MAGENTA, 1))
             self.fx.impact(ax, ay, S.MAGENTA, 1.0, 0.25)
             self.fx.shake.add(0.16)
+            self.sfx("warp_impact", 0.6)
         elif self._arena_fx_step == 2 and p >= 0.80:
             self._arena_fx_step = 3
             ax, ay = A.ARENA_ANCHOR
             self.fx.rings.append(Ring(ax, ay, 300, 0.7, S.CYAN, 1))
+            self.sfx("boss_materialize", 0.6)
         boss_pos = self.boss.pos if self.boss is not None else pygame.Vector2(A.ARENA_ANCHOR)
         arena.camera.update(dt, self.player.pos, self.player.vel, boss_pos,
                             bounds=A.ARENA_BOUNDS, mode="transition")
@@ -1448,13 +1793,15 @@ class PlayScene(Scene):
         self._arena_material_alpha = 1.0
         if snap_camera:
             boss_pos = self.boss.pos if self.boss is not None else pygame.Vector2(A.ARENA_ANCHOR)
-            center = (
-                boss_pos * S.ARENA_CENTER_WEIGHT_BOSS
-                + self.player.pos * S.ARENA_CENTER_WEIGHT_PLAYER
+            center = arena.camera.desired_center(
+                self.player.pos, pygame.Vector2(), boss_pos,
+                bounds=A.ARENA_BOUNDS, mode="fight", zoom=A.ARENA_ZOOM_BASE,
             )
             arena.camera.snap(center=center, zoom=A.ARENA_ZOOM_BASE,
                               bounds=A.ARENA_BOUNDS)
         self.fx.flash = max(self.fx.flash, 0.18)
+        self.sfx("warp_end", 0.45)
+        self._sync_music()
         self._sync_cursor()
 
     def debug_enter_arena(self, kind: str | None = None, skip_transition: bool = True):
@@ -1500,7 +1847,15 @@ class PlayScene(Scene):
         self.combo_t = 0.0
         self.hits_taken += 1
         self.fx.shake.add(0.45)
-        self.sfx("hurt")
+        self.sfx("hurt", 0.55)
+
+    def _player_took_hit(self, amount: int) -> None:
+        """Resolve one incoming hit, distinguishing shield absorb and hull."""
+        player = self.player
+        if player.hit(amount):
+            self.on_player_hit()
+        elif getattr(player, "last_hit_kind", "") == "shield":
+            self.sfx("hit_shield", 0.5)
 
     # -- scoring -------------------------------------------------------
     @property
@@ -1531,12 +1886,16 @@ class PlayScene(Scene):
     def kill_meteor(self, m: Meteor, *, shattered: bool = False) -> None:
         if shattered:
             self.fx.shatter_meteor(m.pos.x, m.pos.y, m.radius, m.size)
-            self.sfx("explode", 0.5)
+            # Full Plasma shatter: crackling, shrill, dust-like - never the
+            # same cue as a regular meteor breakup.
+            self.sfx("shatter_plasma", 0.55)
             if m.size == "large":
-                self.sfx("explode_big", 0.18)
+                self.sfx("explode_big", 0.16)
         else:
             explosion_burst(self.fx, m.pos.x, m.pos.y, m.size)
-            self.sfx("explode", 0.45)
+            self.sfx("explode_meteor", 0.5 if m.size == "large" else 0.42)
+            if m.size == "large":
+                self.sfx("explode_big", 0.16)
         self.add_kill(m.score, m.pos.x, m.pos.y, S.AMBER)
         self.add_sparks({"small": 1, "medium": 2, "large": 4}.get(m.size, 0))
         if shattered:
@@ -1629,7 +1988,8 @@ class PlayScene(Scene):
         self.fx.rings.append(Ring(b.pos.x, b.pos.y, 88, 0.65, S.WHITE, 2))
         self.fx.impact(b.pos.x, b.pos.y, S.MAGENTA, 1.4, 0.25)
         self.fx.flash = 0.8
-        self.sfx("explode_big")
+        self.sfx("explode_big", 0.6)
+        self.sfx("reward", 0.45)
         self.boss = None
         self.boss_warn = 0.0
         self.hazards.clear()
@@ -1668,13 +2028,107 @@ class PlayScene(Scene):
             self.state = "dying"
             self.state_t = 0.0
 
+    # -- audio direction ----------------------------------------------
+    def _watch_density(self) -> str:
+        """Map real watch pacing onto the three densities of the shared theme.
+
+        * early (<30% of the pre-boss window): sparse, leaves room for
+          meteors, weapons and move calls;
+        * mixed middle waves (several enemy kinds and squad slots): rhythm;
+        * late (>78%): thin, leaving space for radio and critical alarms;
+        * single-enemy tutorial watches stay sparse in the middle as well.
+        """
+        level = self.level
+        window = float(level.boss_at if level.boss else level.duration)
+        frac = self.play_t / max(1e-6, window)
+        if frac < 0.30:
+            return "calm"
+        if frac > 0.78:
+            return "late"
+        mixed = len(level.enemy_weights) >= 2 and level.max_enemies >= 3
+        return "rhythm" if mixed else "calm"
+
+    def _desired_music(self) -> str | None:
+        if self.state in ("boss_dying", "dying", "cleared", "done"):
+            return None
+        if self.boss is not None:
+            kind = getattr(self.boss, "kind", None) or self.boss_kind or "harvester"
+            if kind not in ("herder", "harvester", "shepherd"):
+                kind = "harvester"
+            if self.state == "boss_intro":
+                return "boss_intro"
+            if kind == "shepherd" and getattr(self.boss, "phase", 1) >= 3:
+                return "boss_shepherd_rage"
+            return f"boss_{kind}"
+        return "watch_" + self._watch_density()
+
+    def _sync_music(self) -> None:
+        desired = self._desired_music()
+        if not desired:
+            return
+        # Only call into the mixer bus when the density/theme actually changes.
+        if getattr(self, "_music_key", None) != desired:
+            self._music_key = desired
+            self.app.audio.music(desired)
+
+    def _sync_ambience(self) -> None:
+        want = "arena" if self.arena_active or self.state in ("arena_enter",) else "cockpit"
+        if getattr(self, "_last_ambience", None) != want:
+            self._last_ambience = want
+            self.app.audio.ambience(want)
+
+    def _sync_dash_ready(self) -> None:
+        cooling = self.player.dash_cd > 0.0
+        if self._dash_was_cooling and not cooling and self.player.alive:
+            self.sfx("dash_ready", 0.34)
+        self._dash_was_cooling = cooling
+
+    def _update_alarms(self, dt: float) -> None:
+        """Periodic critical-state warnings; silent in the orbital arena."""
+        hull_crit = bool(
+            self.player.alive
+            and self.player.hull <= self.player.max_hull * 0.30
+        )
+        if hull_crit:
+            if not self._hull_crit:
+                self.sfx("alarm_hull", 0.5)
+                self._hull_alarm_t = 1.8
+            else:
+                self._hull_alarm_t -= dt
+                if self._hull_alarm_t <= 0.0:
+                    self.sfx("alarm_hull", 0.45)
+                    self._hull_alarm_t = 1.8
+        self._hull_crit = hull_crit
+
+        colony_crit = bool(
+            not self.arena_active
+            and self.colony_hull > 0
+            and self.colony_hull <= self.colony_max * 0.25
+        )
+        if colony_crit:
+            if not self._colony_crit:
+                self.sfx("alarm_colony", 0.5)
+                self._colony_alarm_t = 2.3
+            else:
+                self._colony_alarm_t -= dt
+                if self._colony_alarm_t <= 0.0:
+                    self.sfx("alarm_colony", 0.45)
+                    self._colony_alarm_t = 2.3
+        self._colony_crit = colony_crit
+
     # -- lifecycle -----------------------------------------------------
     def on_enter(self) -> None:
-        self.app.audio.music("boss" if self.level.boss and self.boss else "space")
+        self._last_ambience = None
+        self._music_key = None
+        self._sync_ambience()
+        self._sync_music()
         self._sync_cursor()
 
     def on_exit(self) -> None:
         self.app.set_cursor_visible(True)
+        clear = getattr(self.app.audio, "clear_radio", None)
+        if callable(clear):
+            clear()
 
     def wants_cursor_hidden(self) -> bool:
         """The OS cursor is hidden only during active, unpaused combat."""
@@ -1748,14 +2202,18 @@ class PlayScene(Scene):
     def handle_event(self, event) -> None:
         if event.type != pygame.KEYDOWN:
             return
-        hotkeys = (pygame.K_1, pygame.K_2, pygame.K_3, pygame.K_4)
+        hotkeys = (pygame.K_1, pygame.K_2, pygame.K_3, pygame.K_4, pygame.K_5,
+                   pygame.K_KP1, pygame.K_KP2, pygame.K_KP3, pygame.K_KP4, pygame.K_KP5)
         if (
             self.state == "play"
             and not self.paused
             and self.player.alive
             and event.key in hotkeys
         ):
-            weapon_id = progression.WEAPON_ORDER[hotkeys.index(event.key)]
+            slot = hotkeys.index(event.key) % 5
+            if slot >= len(progression.WEAPON_ORDER):
+                return
+            weapon_id = progression.WEAPON_ORDER[slot]
             self._switch_weapon(weapon_id)
             self._sync_cursor()
             return
@@ -1769,7 +2227,12 @@ class PlayScene(Scene):
         if event.key in (pygame.K_ESCAPE, pygame.K_p):
             if self.state in ("play", "title", "boss_warning"):
                 self.paused = not self.paused
-                self.sfx("ui_big")
+                # Pause muffles the world and keeps the music bed running in
+                # place; resuming restores levels without restarting it.
+                set_paused = getattr(self.app.audio, "set_paused", None)
+                if callable(set_paused):
+                    set_paused(self.paused)
+                self.sfx("pause_in" if self.paused else "pause_out", 0.5)
                 self._sync_cursor()
             return
         if self.state == "title" and event.key in (pygame.K_SPACE, pygame.K_RETURN):
@@ -1804,13 +2267,19 @@ class PlayScene(Scene):
         if not self._watch_bonus_awarded:
             self._watch_bonus_awarded = True
             self.add_sparks(10 + 2 * self.level.index)
+        self.sfx("watch_clear", 0.55)
 
     def update(self, dt: float) -> None:
         super().update(dt)
         self._sync_cursor()
         self.stars.update(dt, 0.55)
         if self.paused:
+            self.beam_state.active = False
             return
+        if self.state != "play":
+            self.beam_state.active = False
+        self._sync_ambience()
+        self._sync_music()
         self.arena_time += dt
         self.state_t += dt
         self.fx.update(dt)
@@ -1824,6 +2293,7 @@ class PlayScene(Scene):
             if self.state_t > 2.6:
                 self.state = "play"
                 self.state_t = 0.0
+                self.sfx("ui_confirm", 0.35)
             return
         if self.state == "boss_intro":
             self.update_boss_intro(dt)
@@ -1852,6 +2322,10 @@ class PlayScene(Scene):
         self.update_radio_cues(dt)
         keys = self.build_keys()
         self.player.update(dt, keys, self, self.aim_vector())
+        update_beam(self, dt, keys)
+        update_gravity_pulls(self, dt)
+        self._sync_dash_ready()
+        self._update_alarms(dt)
         if not self.player.alive:
             self.finish_reason = "hull"
             self.state = "dying"
@@ -1894,6 +2368,11 @@ class PlayScene(Scene):
                     text, who = self.radio_queue.pop(0)
                     self.radio_line = (text, who)
                     self.radio_t = max(2.2, len(text) * 0.055)
+                    self._radio_started(text, who)
+                else:
+                    clear = getattr(self.app.audio, "clear_radio", None)
+                    if callable(clear):
+                        clear()
 
         if self.state != "play":
             return
@@ -1902,7 +2381,6 @@ class PlayScene(Scene):
         if not self.level.boss:
             if self.spawner.stopped and not self.enemies and not self.meteors:
                 self._enter_cleared()
-                self.sfx("ui_big")
         else:
             if self.spawner.boss_spawned and self.boss is None and self.state == "play" and self.finale_t <= 0:
                 # boss defeated path handled above; fallback
@@ -1986,6 +2464,9 @@ class PlayScene(Scene):
                     e.damage(kill_dmg, self)
         if hit_boss is not None and hit_boss.alive and self.boss is hit_boss:
             hit_boss.damage(damage, self, hit_pos=(x, y))
+        app = getattr(self, "app", None)
+        if app is not None and progression.gravity_plasma_enabled(app.progress):
+            spawn_gravity_pull(self, x, y, radius=max(float(radius) * 1.35, 96.0))
         # Cyan-white visual: expanding shock rings, hot sparks and a core flash.
         self.fx.rings.append(Ring(x, y, max(8, int(round(radius))), 0.34, S.CYAN, 2))
         self.fx.rings.append(Ring(x, y, max(5, int(round(radius * 0.55))), 0.22, S.WHITE, 1))
@@ -1993,7 +2474,7 @@ class PlayScene(Scene):
         self.fx.spark(x, y, S.CYAN, 10, 110, 0.36, 2)
         self.fx.impact(x, y, S.CYAN, 0.9, 0.10)
         self.fx.flash = max(self.fx.flash, 0.07)
-        self.sfx("explode", 0.45)
+        self.sfx("plasma_explode", 0.5)
 
     def update_bullets(self, dt: float) -> None:
         bounds = A.ARENA_BOUNDS if self.arena_active else None
@@ -2097,10 +2578,14 @@ class PlayScene(Scene):
                     target.damage(b.damage, self)
                 if kind == "meteor":
                     self.fx.impact(bx, by, S.AMBER, 0.55, 0.05)
+                    self.sfx("hit_meteor", 0.24)
                 elif kind == "enemy":
                     self.fx.impact(bx, by, S.MAGENTA, 0.6, 0.06)
+                    self.sfx("hit_enemy", 0.25)
                 else:
                     self.fx.impact(bx, by, S.MAGENTA, 0.75, 0.08)
+                    # Boss hit / open-sector hit / shield ricochet / guard
+                    # ping are emitted by the boss damage path itself.
                 # pierce counts extra targets after the first: 0 dies on hit,
                 # 2 survives two hits and dies on the third.
                 b.pierce -= 1
@@ -2112,8 +2597,7 @@ class PlayScene(Scene):
             if b.friendly or not b.alive:
                 continue
             if (player.pos - b.pos).length_squared() <= (6 + b.radius) ** 2:
-                if player.hit(b.damage):
-                    self.on_player_hit()
+                self._player_took_hit(b.damage)
                 self.fx.impact(b.pos.x, b.pos.y, S.MAGENTA, 1.0, 0.16)
                 b.alive = False
 
@@ -2122,8 +2606,7 @@ class PlayScene(Scene):
             if not m.alive:
                 continue
             if (player.pos - m.pos).length_squared() <= (m.radius + 6) ** 2:
-                if player.hit(12):
-                    self.on_player_hit()
+                self._player_took_hit(12)
                 m.alive = False
                 self.fx.explosion(m.pos.x, m.pos.y, S.AMBER, 0.8, 0.3)
                 self.sfx("explode", 0.4)
@@ -2133,8 +2616,7 @@ class PlayScene(Scene):
             if not e.alive:
                 continue
             if (player.pos - e.pos).length_squared() <= (e.radius + 7) ** 2:
-                if player.hit(e.contact_damage):
-                    self.on_player_hit()
+                self._player_took_hit(e.contact_damage)
                 e.alive = False
                 self.fx.explosion(e.pos.x, e.pos.y, S.MAGENTA, 0.9, 0.35)
                 self.sfx("explode", 0.5)
@@ -2142,8 +2624,7 @@ class PlayScene(Scene):
         # boss contact
         if self.boss is not None and getattr(self.boss, "visible", True):
             if (player.pos - self.boss.pos).length_squared() <= (self.boss.radius + 7) ** 2:
-                if player.hit(self.boss.contact_damage):
-                    self.on_player_hit()
+                self._player_took_hit(self.boss.contact_damage)
 
         # pickups
         for p in self.pickups:
@@ -2155,7 +2636,8 @@ class PlayScene(Scene):
                     self.shards += 1
                     self.score += 150
                     self.fx.shard_burst(p.pos.x, p.pos.y)
-                    self.sfx("shard")
+                    # Memory shard quotes the three-note beacon motif.
+                    self.sfx("shard", 0.62)
                     self.radio("ОСКОЛОК ПАМЯТИ. ОН БЫЛ ЧЕЙ-ТО.", "sova", 2.2)
                 else:
                     player.add_powerup(p.kind)
@@ -2168,7 +2650,13 @@ class PlayScene(Scene):
                         "shield": "ЩИТ",
                     }.get(p.kind, p.kind)
                     self.fx.floater(p.pos.x, p.pos.y - 6, label, S.GREEN, 0.9, 1)
-                    self.sfx("pickup")
+                    pickup_cue = {
+                        "repair": "pickup_repair",
+                        "rapid": "pickup_rapid",
+                        "triple": "pickup_triple",
+                        "shield": "pickup_shield",
+                    }.get(p.kind, "pickup")
+                    self.sfx(pickup_cue, 0.55)
 
     def cleanup(self) -> None:
         self.bullets = [b for b in self.bullets if b.alive]
@@ -2190,6 +2678,7 @@ class PlayScene(Scene):
 
     # -- drawing -------------------------------------------------------
     def _draw_vertical_world(self) -> None:
+        """Paint the safe 640x360 vertical gameplay view into ``self.world``."""
         world = self.world
         world.fill(S.VOID)
         parallax = (self.player.pos.x - S.WIDTH / 2)
@@ -2213,8 +2702,12 @@ class PlayScene(Scene):
             px, py = int(d[0] - parallax * 0.05) % S.WIDTH, int(d[1] + 43)
             if 0 <= py < S.HEIGHT - self.colony.get_height():
                 world.fill(S.STEEL_DARK, (px, py, 1, 1))
+        self._draw_vertical_objects(world)
+
+    def _draw_vertical_objects(self, layer: pygame.Surface) -> None:
+        draw_gravity_pulls(self, layer)
         for p in self.pickups:
-            p.draw(world)
+            p.draw(layer)
         # The boss never appears in the vertical world during the intro or
         # during the crossfade into the orbital arena.
         if (
@@ -2223,24 +2716,76 @@ class PlayScene(Scene):
             and self.state != "boss_intro"
             and getattr(self.boss, "visible", True)
         ):
-            self.boss.draw(world)
+            self.boss.draw(layer)
         for m in self.meteors:
-            m.draw(world)
+            m.draw(layer)
         for e in self.enemies:
-            e.draw(world)
+            e.draw(layer)
         for hz in self.hazards:
-            hz.draw(world)
+            hz.draw(layer)
         for b in self.bullets:
-            b.draw(world)
+            b.draw(layer)
+        draw_beam(self, layer)
         if not self.arena.active:
-            self.player.draw(world)
-            self.fx.draw(world)
+            self.player.draw(layer)
+            self.fx.draw(layer)
 
-    def _draw_arena_world(self) -> None:
-        view = self.arena_view
-        view.fill(S.VOID)
-        AA.draw_arena_background(view, self.arena.camera, self.arena_time,
-                                 self.arena_bg_seed)
+    def _vertical_ext(self, ctx):
+        fw, fh, ox, oy = ctx
+        key = (fw, fh, ox, oy)
+        cache = getattr(self, "_ext_cache", None)
+        if cache is None:
+            cache = self._ext_cache = {}
+        if cache.get("vkey") != key:
+            extra_h = max(0, fh - (oy + S.HEIGHT))
+            cache["vkey"] = key
+            cache["vsky"] = art.build_sky_ext(
+                self.level.accent, seed=40 + self.level.index, watch=True,
+                fw=fw, fh=fh, ox=ox, oy=oy)
+            cache["vcolony"] = art.build_colony(width=fw, cx=fw // 2, extra_h=extra_h)
+            cache["vbeam"] = art.build_beam_ext(oy + S.HEIGHT)
+        return cache
+
+    def _paint_vertical_frame(self, frame: pygame.Surface, ctx) -> None:
+        fw, fh, ox, oy = ctx
+        ext = self._vertical_ext(ctx)
+        frame.blit(ext["vsky"], (0, 0))
+        parallax = (self.player.pos.x - S.WIDTH / 2)
+        self.env.draw_back_ext(frame, self.t, parallax, fw, fh, ox, oy)
+        relay_x = 350 + (self.level.index * 23) % 48 - parallax * 0.018 + math.sin(self.t * 0.23) * 4
+        art.draw_orbital_station(frame, self.relay, int(ox + relay_x),
+                                 int(oy + self.relay_y), self.t, self.level.accent)
+        art.blit_planet(frame, self.planet, ox + 602 - parallax * 0.03, oy + 124)
+        pulse = 0.84 + 0.16 * math.sin(self.t * 1.7)
+        beam = ext["vbeam"]
+        beam.set_alpha(int(max(0, min(255, 112 * pulse))))
+        frame.blit(beam, (ox + S.WIDTH // 2 - beam.get_width() // 2, 0))
+        art.blit_glow(frame, ox + S.WIDTH / 2, oy + S.GROUND_Y - 12, 48, S.AMBER, 74 + int(28 * pulse))
+        art.blit_glow(frame, ox + S.WIDTH / 2, oy + S.GROUND_Y - 14, 18, S.AMBER_HOT, 130 + int(50 * pulse))
+        frame.blit(ext["vcolony"], (0, oy + S.HEIGHT - self.colony.get_height()))
+        self.env.draw_mid_ext(frame, self.t, parallax, ox, oy)
+        for lx, ly, phase, col in self.colony_lights:
+            if math.sin(self.t * 1.8 + phase) > 0.35:
+                px, py = int(ox + lx), int(oy + ly)
+                if 0 <= px < fw and 0 <= py < fh:
+                    frame.fill(col, (px, py, 1, 1))
+        self.stars.draw(frame, self.t, frame=(fw, fh))
+        for d in self.fg_dust:
+            d[1] += d[2] * 0.016
+            if d[1] > S.HEIGHT:
+                d[1] = -2
+            px, py = int(d[0] - parallax * 0.05) % S.WIDTH, int(d[1] + 43)
+            if 0 <= py < S.HEIGHT - self.colony.get_height():
+                frame.fill(S.STEEL_DARK, (ox + px, oy + py, 1, 1))
+        layer = ext.get("vobj")
+        if layer is None:
+            layer = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
+            ext["vobj"] = layer
+        layer.fill((0, 0, 0, 0))
+        self._draw_vertical_objects(layer)
+        frame.blit(layer, (ox, oy))
+
+    def _populate_arena_layer(self) -> None:
         layer = self.arena_layer
         layer.fill((0, 0, 0, 0))
         # Materialisation portal while transitioning into the arena.
@@ -2253,6 +2798,7 @@ class PlayScene(Scene):
                                    S.MAGENTA, self.arena_time, 2)
             AA.draw_telegraph_ring(layer, (ax, ay), int(14 + 82 * p),
                                    S.AMBER, self.arena_time + 0.4, 1)
+        draw_gravity_pulls(self, layer)
         for p in self.pickups:
             p.draw(layer)
         if self.boss is not None and getattr(self.boss, "visible", True):
@@ -2265,10 +2811,18 @@ class PlayScene(Scene):
             hz.draw(layer)
         for b in self.bullets:
             b.draw(layer)
+        draw_beam(self, layer)
         self.player.draw(layer)
         self.fx.draw(layer)
+
+    def _draw_arena_world(self) -> None:
+        view = self.arena_view
+        view.fill(S.VOID)
+        AA.draw_arena_background(view, self.arena.camera, self.arena_time,
+                                 self.arena_bg_seed)
+        self._populate_arena_layer()
         rect = self.arena.camera.view_rect()
-        crop = layer.subsurface(rect)
+        crop = self.arena_layer.subsurface(rect)
         self.arena_scaled.fill((0, 0, 0, 0))
         try:
             pygame.transform.scale(crop, (S.WIDTH, S.HEIGHT),
@@ -2277,11 +2831,173 @@ class PlayScene(Scene):
             self.arena_scaled = pygame.transform.scale(crop, (S.WIDTH, S.HEIGHT))
         view.blit(self.arena_scaled, (0, 0))
 
-    def draw_arena_enter_overlay(self, surf: pygame.Surface) -> None:
+    def _paint_arena_frame_view(self, target: pygame.Surface, ctx) -> None:
+        """Render the arena (space backdrop + world crop) for the whole frame."""
+        fw, fh, ox, oy = ctx
+        AA.draw_arena_background_ext(target, self.arena.camera, self.arena_time,
+                                     self.arena_bg_seed, fw, fh, ox, oy)
+        self._populate_arena_layer()
+        rect = self.arena.camera.view_rect()
+        sx = S.WIDTH / max(1, rect.width)
+        sy = S.HEIGHT / max(1, rect.height)
+        frame_left = rect.left - ox / sx
+        frame_top = rect.top - oy / sy
+        frame_right = frame_left + fw / sx
+        frame_bottom = frame_top + fh / sy
+        ix0 = max(0, int(math.floor(frame_left)))
+        iy0 = max(0, int(math.floor(frame_top)))
+        ix1 = min(A.ARENA_W, int(math.ceil(frame_right)))
+        iy1 = min(A.ARENA_H, int(math.ceil(frame_bottom)))
+        if ix1 <= ix0 or iy1 <= iy0:
+            return
+        src = self.arena_layer.subsurface((ix0, iy0, ix1 - ix0, iy1 - iy0))
+        dw = max(1, int(round((ix1 - ix0) * sx)))
+        dh = max(1, int(round((iy1 - iy0) * sy)))
+        dx = int(round((ix0 - frame_left) * sx))
+        dy = int(round((iy0 - frame_top) * sy))
+        scaled = pygame.transform.scale(src, (dw, dh))
+        target.blit(scaled, (dx, dy))
+
+    def _frame_buffers(self, ctx):
+        fw, fh, ox, oy = ctx
+        key = (fw, fh, ox, oy)
+        cache = getattr(self, "_ext_cache", None)
+        if cache is None:
+            cache = self._ext_cache = {}
+        if cache.get("fkey") != key:
+            cache["fkey"] = key
+            cache["scratch"] = pygame.Surface((fw, fh), 0, 32)
+            cache["arena_tmp"] = pygame.Surface((fw, fh), pygame.SRCALPHA)
+        return cache["scratch"], cache["arena_tmp"]
+
+    def _paint_play_shades(self, frame: pygame.Surface, ctx, arena_active: bool) -> None:
+        fw, fh, ox, oy = ctx
+        if arena_active:
+            F.vshade_top(frame, self.arena_top_shade, oy, 34)
+            F.vshade_bottom(frame, self.arena_bottom_shade, oy, 22)
+        else:
+            F.vshade_top(frame, self.top_shade, oy, 46)
+            F.vshade_bottom(frame, self.bottom_shade, oy, 34)
+
+    def _paint_play_scrims(self, frame: pygame.Surface, ctx, arena_active: bool) -> None:
+        """Full-frame overlays that must stay fixed while the world shakes."""
+        fw, fh, ox, oy = ctx
+        origin = (ox, oy)
+        if self.state == "boss_intro":
+            line = self._boss_intro_line()
+            if line is not None:
+                frame_shade(frame, S.VOID, 132)
+                bot_h = dialogue_bottom_height(line.text)
+                letterbox_frame(frame, 26, bot_h, origin)
+                col = S.MAGENTA if line.portrait == "shepherd" else S.RED
+                if int(self.t * 7) % 2 == 0:
+                    pygame.draw.rect(frame, col, (0, oy, fw, 2))
+                    pygame.draw.rect(frame, col, (0, oy + S.HEIGHT - 2, fw, 2))
+        if self.boss_warn > 0 and not arena_active and int(self.boss_warn * 6) % 2 == 0:
+            pygame.draw.rect(frame, S.RED_DIM, (0, oy, fw, 3))
+            pygame.draw.rect(frame, S.RED_DIM, (0, oy + S.HEIGHT - 3, fw, 3))
+        if arena_active and self.state == "arena_enter" and self.arena.progress < 0.42:
+            if int(self.t * 9) % 2 == 0:
+                col = S.MAGENTA if self.boss is not None and self.boss.kind == "shepherd" else S.RED
+                pygame.draw.rect(frame, col, (0, oy, fw, 2))
+                pygame.draw.rect(frame, col, (0, oy + S.HEIGHT - 2, fw, 2))
+        if self.state == "title":
+            frame_shade(frame, S.VOID, 120)
+            frame_hlines(frame, S.VOID, 142, 80, origin)
+            for y in (142, 222):
+                pygame.draw.line(frame, S.AMBER_DIM, (0, oy + y), (fw, oy + y))
+        if self.state == "cleared":
+            frame_shade(frame, S.VOID, 150)
+        if self.paused:
+            frame_shade(frame, S.VOID, 216)
+        if self.fx.flash > 0:
+            alpha = int(90 * self.fx.flash)
+            if alpha > 0:
+                frame_shade(frame, self.fx.flash_color, alpha)
+        if (
+            self.player.alive
+            and self.state == "play"
+            and self.player.hull <= self.player.max_hull * 0.30
+        ):
+            a = int(34 + 24 * math.sin(self.t * 6))
+            edge = pygame.Surface((fw, fh), pygame.SRCALPHA)
+            for i, depth in enumerate((1, 3, 6, 10)):
+                alpha = max(0, int(a * (1.0 - i * 0.24)))
+                if alpha > 0:
+                    pygame.draw.rect(edge, (*S.RED, alpha), (0, 0, fw, fh), depth)
+            frame.blit(edge, (0, 0))
+
+    def draw_frame(self, frame: pygame.Surface, origin: tuple[int, int]) -> None:
+        fw, fh = frame.get_size()
+        ox, oy = origin
+        ctx = (fw, fh, ox, oy)
+        scratch, arena_tmp = self._frame_buffers(ctx)
+        arena_active = self.arena.active
+        in_transition = arena_active and self.state == "arena_enter"
+        scratch.fill(S.VOID)
+        if arena_active:
+            if in_transition:
+                self._paint_vertical_frame(scratch, ctx)
+                self._paint_arena_frame_view(arena_tmp, ctx)
+                p = self.arena.progress
+                fade = max(0.0, min(1.0, (p - 0.12) / 0.50))
+                fade = fade * fade * (3.0 - 2.0 * fade)
+                arena_tmp.set_alpha(int(255 * fade))
+                scratch.blit(arena_tmp, (0, 0))
+                arena_tmp.set_alpha(255)
+            else:
+                self._paint_arena_frame_view(scratch, ctx)
+        else:
+            self._paint_vertical_frame(scratch, ctx)
+        # Whole-world screen shake (same offset the 640 view uses).
+        shx, shy = self.fx.shake.offset
+        frame.fill(S.VOID)
+        frame.blit(scratch, (shx, shy))
+        self._paint_play_shades(frame, ctx, arena_active)
+        if in_transition:
+            p = self.arena.progress
+            warp_env = math.sin(math.pi * max(0.0, min(1.0, p)))
+            AA.draw_warp_overlay(frame, p, self.arena_time,
+                                 center=(fw * 0.5, fh * 0.5),
+                                 strength=0.55 + 0.45 * warp_env,
+                                 size=(fw, fh))
+        self._paint_play_scrims(frame, ctx, arena_active)
+
+    def draw_overlay(self, surf: pygame.Surface) -> None:
+        arena_active = self.arena.active
+        if arena_active:
+            AA.draw_bounds_hint(surf, self.arena.camera, self.player.pos)
+            if self.boss is not None and getattr(self.boss, "visible", True):
+                AA.draw_offscreen_pointer(surf, self.arena.camera,
+                                          self.boss.pos, S.MAGENTA,
+                                          self.arena_time)
+            AA.draw_offscreen_pointer(surf, self.arena.camera,
+                                      self.player.pos, S.CYAN,
+                                      self.arena_time)
+        if self.wants_cursor_hidden():
+            cpos = self.cursor_screen()
+            if cpos is not None:
+                art.draw_crosshair(surf, cpos.x, cpos.y, self.t, S.CYAN)
+        if self.state == "boss_intro":
+            self.draw_boss_intro(surf, shade=False, bars=False, rails=False)
+            return
+        self.draw_hud(surf)
+        if self.boss_warn > 0 and not arena_active:
+            self.draw_boss_warning(surf, rails=False)
+        if arena_active and self.state == "arena_enter":
+            self.draw_arena_enter_overlay(surf, rails=False)
+        if self.state == "title":
+            self.draw_title_card(surf, shade=False, band=False)
+        if self.state == "cleared":
+            self.draw_clear_card(surf, shade=False)
+        if self.paused:
+            self.draw_pause(surf, shade=False)
+
+    def draw_arena_enter_overlay(self, surf: pygame.Surface, rails: bool = True) -> None:
         p = self.arena.progress
         if p < 0.42:
             col = S.MAGENTA if self.boss is not None and self.boss.kind == "shepherd" else S.RED
-            if int(self.t * 9) % 2 == 0:
+            if rails and int(self.t * 9) % 2 == 0:
                 pygame.draw.rect(surf, col, (0, 0, S.WIDTH, 2))
                 pygame.draw.rect(surf, col, (0, S.HEIGHT - 2, S.WIDTH, 2))
             font.draw(surf, "ТРЕВОГА", S.WIDTH // 2, 110, S.HUD_RED, 3,
@@ -2501,23 +3217,37 @@ class PlayScene(Scene):
         name = progression.weapon_name(self.player.weapon)
         text = f"ОРУЖИЕ: {name}"
         width = max(118, min(236, font.text_width(text, 1) + 14))
+        if getattr(self.player, "weapon", "") == "beam":
+            width = max(width, 196)
         plate = pygame.Rect(3, 51, width, 13)
         chamfer_panel(surf, plate, S.VOID, 206, S.CYAN_DARK, 2, S.CYAN_DIM)
         font.draw(surf, text, 8, 54, S.CYAN, 1, shadow=S.INK)
+        if getattr(self.player, "weapon", "") == "beam" and getattr(self, "beam_state", None) is not None:
+            bs = self.beam_state
+            bx = 126
+            bw = 58
+            if bs.recharging:
+                font.draw(surf, f"ПЕРЕЗАРЯДКА {bs.recharge_t:.1f}", bx, 54, S.AMBER, 1, shadow=S.INK)
+            else:
+                bar(surf, bx, 58, bw, 3, bs.charge_ratio,
+                    S.RED if bs.charge_ratio < 0.25 else S.CYAN, S.CYAN_DARK)
 
-    def draw_boss_intro(self, surf: pygame.Surface) -> None:
+    def draw_boss_intro(self, surf: pygame.Surface, shade: bool = True,
+                        bars: bool = True, rails: bool = True) -> None:
         line = self._boss_intro_line()
         if line is None:
             return
-        shade = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
-        shade.fill((*S.VOID, 132))
-        surf.blit(shade, (0, 0))
+        if shade:
+            wash = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
+            wash.fill((*S.VOID, 132))
+            surf.blit(wash, (0, 0))
         top_h = 26
         bot_h = dialogue_bottom_height(line.text)
-        letterbox(surf, top_h, bot_h)
+        if bars:
+            letterbox(surf, top_h, bot_h)
         # red/magenta alert frame
         col = S.MAGENTA if line.portrait == "shepherd" else S.RED
-        if int(self.t * 7) % 2 == 0:
+        if rails and int(self.t * 7) % 2 == 0:
             pygame.draw.rect(surf, col, (0, 0, S.WIDTH, 2))
             pygame.draw.rect(surf, col, (0, S.HEIGHT - 2, S.WIDTH, 2))
         font.draw(surf, "ПРЕДУПРЕЖДЕНИЕ", 8, 8, col, 1)
@@ -2532,9 +3262,9 @@ class PlayScene(Scene):
             hint="ПРОБЕЛ — ДАЛЬШЕ   ESC — ПРОПУСТИТЬ",
         )
 
-    def draw_boss_warning(self, surf: pygame.Surface) -> None:
+    def draw_boss_warning(self, surf: pygame.Surface, rails: bool = True) -> None:
         t = self.boss_warn
-        if int(t * 6) % 2 == 0:
+        if rails and int(t * 6) % 2 == 0:
             pygame.draw.rect(surf, S.RED_DIM, (0, 0, S.WIDTH, 3))
             pygame.draw.rect(surf, S.RED_DIM, (0, S.HEIGHT - 3, S.WIDTH, 3))
         font.draw(surf, "ТРЕВОГА", S.WIDTH / 2, 112, S.HUD_RED, 3, "center", shadow=S.INK)
@@ -2542,23 +3272,27 @@ class PlayScene(Scene):
         font.draw(surf, name, S.WIDTH / 2, 146, S.AMBER, 2, "center", shadow=S.INK)
         font.draw(surf, "РОЙ НАРУШИЛ ГРАНИЦУ СВЕТА", S.WIDTH / 2, 168, S.STEEL, 1, "center")
 
-    def draw_title_card(self, surf: pygame.Surface) -> None:
-        shade = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
-        shade.fill((*S.VOID, 120))
-        surf.blit(shade, (0, 0))
-        pygame.draw.rect(surf, S.VOID, (0, 142, S.WIDTH, 80))
-        pygame.draw.line(surf, S.AMBER_DIM, (0, 142), (S.WIDTH, 142))
-        pygame.draw.line(surf, S.AMBER_DIM, (0, 222), (S.WIDTH, 222))
+    def draw_title_card(self, surf: pygame.Surface, shade: bool = True,
+                        band: bool = True) -> None:
+        if shade:
+            wash = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
+            wash.fill((*S.VOID, 120))
+            surf.blit(wash, (0, 0))
+        if band:
+            pygame.draw.rect(surf, S.VOID, (0, 142, S.WIDTH, 80))
+            pygame.draw.line(surf, S.AMBER_DIM, (0, 142), (S.WIDTH, 142))
+            pygame.draw.line(surf, S.AMBER_DIM, (0, 222), (S.WIDTH, 222))
         font.draw(surf, f"ВАХТА {self.level.index}", S.WIDTH / 2, 150, S.AMBER, 1, "center")
         font.draw(surf, story.WATCH_NAMES.get(self.level.index, ""), S.WIDTH / 2, 162, S.WHITE, 3, "center", shadow=S.INK)
         font.draw(surf, story.WATCH_TAGLINES.get(self.level.index, ""), S.WIDTH / 2, 190, S.HUD_MUTED, 1, "center")
         if int(self.t * 2) % 2 == 0:
             font.draw(surf, "ПРОБЕЛ — НАЧАТЬ", S.WIDTH / 2, 206, S.CYAN_DIM, 1, "center")
 
-    def draw_clear_card(self, surf: pygame.Surface) -> None:
-        shade = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
-        shade.fill((*S.VOID, 150))
-        surf.blit(shade, (0, 0))
+    def draw_clear_card(self, surf: pygame.Surface, shade: bool = True) -> None:
+        if shade:
+            wash = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
+            wash.fill((*S.VOID, 150))
+            surf.blit(wash, (0, 0))
         font.draw(surf, "ВАХТА ПРОЙДЕНА", S.WIDTH / 2, 118, S.HUD_GREEN, 2, "center", shadow=S.INK)
         font.draw(surf, f"СЧЁТ {self.score:06d}", S.WIDTH / 2, 146, S.WHITE, 1, "center")
         font.draw(surf, f"ОСКОЛКИ {self.shards}   ЛУЧШЕЕ КОМБО x{self.best_combo}", S.WIDTH / 2, 164, S.STEEL, 1, "center")
@@ -2566,17 +3300,18 @@ class PlayScene(Scene):
         if self.level.index < S.WATCH_COUNT:
             font.draw(surf, f"ДАЛЬШЕ: ВАХТА {self.level.index + 1}", S.WIDTH / 2, 200, S.AMBER, 1, "center")
 
-    def draw_pause(self, surf: pygame.Surface) -> None:
-        shade = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
-        shade.fill((*S.VOID, 216))
-        surf.blit(shade, (0, 0))
+    def draw_pause(self, surf: pygame.Surface, shade: bool = True) -> None:
+        if shade:
+            wash = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
+            wash.fill((*S.VOID, 216))
+            surf.blit(wash, (0, 0))
         panel(surf, (S.WIDTH // 2 - 200, 82, 400, 168), 235, S.AMBER_DIM)
         font.draw(surf, "ПАУЗА", S.WIDTH / 2, 94, S.AMBER, 3, "center", shadow=S.INK)
         rows = [
             "← → / A D  ДВИЖЕНИЕ     ↑ ↓ / W S  ВЫСОТА",
             "МЫШЬ  ПРИЦЕЛ 360 ГРАДУСОВ  ЛКМ / ПРОБЕЛ / Z  ОГОНЬ",
             "SHIFT  РЫВОК           CTRL / X  ТОЧНЫЙ ХОД",
-            "1–4 — СМЕНА ОРУЖИЯ (КУПЛЕННОЕ)",
+            "1–5 — СМЕНА ОРУЖИЯ (КУПЛЕННОЕ)",
             "В АРЕНЕ КОЛОНИЯ ВНЕ ОПАСНОСТИ — БЕРЕГИ КОРПУС",
         ]
         y = 128
@@ -2620,11 +3355,9 @@ class ChapterCompleteScene(Scene):
 
     def on_enter(self) -> None:
         try:
-            self.app.audio.music("ending")
-        except Exception:
-            pass
-        try:
-            self.app.audio.play("boss_phase", 0.55)
+            self.app.audio.music("chapter_complete")
+            self.app.audio.ambience("colony")
+            self.app.audio.play("chapter_complete", 0.6)
         except Exception:
             pass
 
@@ -2633,7 +3366,7 @@ class ChapterCompleteScene(Scene):
             return
         self.done = True
         try:
-            self.app.audio.play("ui_big")
+            self.app.audio.play("ui_confirm")
         except Exception:
             pass
         cb = self.on_done
@@ -2653,6 +3386,61 @@ class ChapterCompleteScene(Scene):
         self.stars.update(dt, 0.28)
         if not self.done and self.t >= self.AUTO_ADVANCE:
             self.advance()
+
+    def _chapter_ext(self, ctx):
+        fw, fh, ox, oy = ctx
+        key = (fw, fh, ox, oy)
+        cache = getattr(self, "_ext_cache", None)
+        if cache is None:
+            cache = self._ext_cache = {}
+        if cache.get("key") != key:
+            extra_h = max(0, fh - (oy + S.HEIGHT))
+            cache.clear()
+            cache["key"] = key
+            cache["sky"] = art.dim_sprite(
+                art.build_sky_ext(S.NEBULA_B, seed=311, watch=True,
+                                  fw=fw, fh=fh, ox=ox, oy=oy), 0.72)
+            cache["colony"] = art.build_colony(width=fw, cx=fw // 2, extra_h=extra_h)
+            cache["beam"] = art.build_beam_ext(oy + S.HEIGHT)
+        return cache
+
+    def draw_frame(self, frame: pygame.Surface, origin: tuple[int, int]) -> None:
+        fw, fh = frame.get_size()
+        ox, oy = origin
+        ext = self._chapter_ext((fw, fh, ox, oy))
+        frame.blit(ext["sky"], (0, 0))
+        self.stars.draw(frame, self.t, frame=(fw, fh))
+        pulse = 0.6 + 0.4 * math.sin(self.t * 1.8)
+        cx, cy = ox + S.WIDTH // 2, oy + 130
+        art.blit_glow(frame, cx, cy, int(190 + 18 * pulse), S.AMBER, int(46 + 18 * pulse))
+        art.blit_glow(frame, cx, cy, int(96 + 10 * pulse), S.CYAN, 34)
+        for i in range(3):
+            phase = (self.t * 0.36 + i / 3.0) % 1.0
+            radius = int(48 + phase * 150)
+            col = S.AMBER if i % 2 == 0 else S.CYAN
+            width = 2 if phase < 0.55 else 1
+            pygame.draw.circle(frame, col, (cx, cy), radius, width)
+        art.blit_planet(frame, self.planet, ox + 548, oy + 92)
+        frame.blit(ext["colony"], (0, oy + S.HEIGHT - self.colony.get_height()))
+        beam = ext["beam"]
+        beam.set_alpha(int(58 + 20 * pulse))
+        frame.blit(beam, (ox + S.WIDTH // 2 - beam.get_width() // 2, 0))
+        frame_shade(frame, S.VOID, 74)
+
+    def draw_overlay(self, surf: pygame.Surface) -> None:
+        # Centre plaque.
+        plaque = pygame.Rect(92, 72, S.WIDTH - 184, 154)
+        chamfer_panel(surf, plaque, S.DEEP, 224, S.CYAN_DIM, 5, S.AMBER)
+        font.draw(surf, "ГЛАВА ЗАВЕРШЕНА", S.WIDTH // 2, 88, S.CYAN, 1, "center", shadow=S.INK)
+        font.draw(surf, self.headline, S.WIDTH // 2, 106, S.AMBER_HOT, 3, "center", shadow=S.INK)
+        pygame.draw.line(surf, S.AMBER_DIM, (plaque.x + 40, 140), (plaque.right - 40, 140), 1)
+        font.draw(surf, self.subtitle, S.WIDTH // 2, 150, S.WHITE, 1, "center", shadow=S.INK)
+        font.draw(surf, getattr(self.chapter, "completion_footer", "ПЕРВАЯ ГЛАВА ПРОЙДЕНА. СВЕТ ДЕРЖИТСЯ."),
+                  S.WIDTH // 2, 168, S.STEEL, 1, "center")
+        font.draw(surf, getattr(self.chapter, "completion_next", "ДАЛЬШЕ: КОНЦОВКА И ТИТРЫ"),
+                  S.WIDTH // 2, 184, S.HUD_MUTED, 1, "center")
+        if int(self.t * 2) % 2 == 0:
+            font.draw(surf, "ENTER — ПРОДОЛЖИТЬ", S.WIDTH // 2, 204, S.AMBER, 1, "center", shadow=S.INK)
 
     def draw(self, surf: pygame.Surface) -> None:
         surf.blit(self.sky, (0, 0))
@@ -2684,8 +3472,10 @@ class ChapterCompleteScene(Scene):
         font.draw(surf, self.headline, S.WIDTH // 2, 106, S.AMBER_HOT, 3, "center", shadow=S.INK)
         pygame.draw.line(surf, S.AMBER_DIM, (plaque.x + 40, 140), (plaque.right - 40, 140), 1)
         font.draw(surf, self.subtitle, S.WIDTH // 2, 150, S.WHITE, 1, "center", shadow=S.INK)
-        font.draw(surf, "ПЕРВАЯ ГЛАВА ПРОЙДЕНА. СВЕТ ДЕРЖИТСЯ.", S.WIDTH // 2, 168, S.STEEL, 1, "center")
-        font.draw(surf, "ДАЛЬШЕ: КОНЦОВКА И ТИТРЫ", S.WIDTH // 2, 184, S.HUD_MUTED, 1, "center")
+        font.draw(surf, getattr(self.chapter, "completion_footer", "ПЕРВАЯ ГЛАВА ПРОЙДЕНА. СВЕТ ДЕРЖИТСЯ."),
+                  S.WIDTH // 2, 168, S.STEEL, 1, "center")
+        font.draw(surf, getattr(self.chapter, "completion_next", "ДАЛЬШЕ: КОНЦОВКА И ТИТРЫ"),
+                  S.WIDTH // 2, 184, S.HUD_MUTED, 1, "center")
         if int(self.t * 2) % 2 == 0:
             font.draw(surf, "ENTER — ПРОДОЛЖИТЬ", S.WIDTH // 2, 204, S.AMBER, 1, "center", shadow=S.INK)
 
@@ -2706,20 +3496,70 @@ class GameOverScene(Scene):
         self.t = 0.0
 
     def on_enter(self) -> None:
-        self.app.audio.stop_music()
-        self.app.audio.play("hurt")
+        # Defeat has its own low, broken theme and sting (not the ending
+        # music and not a single hurt blip).
+        self.app.audio.music("gameover")
+        self.app.audio.ambience("colony")
+        self.app.audio.play("defeat", 0.62)
 
     def handle_event(self, event) -> None:
         if event.type != pygame.KEYDOWN:
             return
         if event.key in (pygame.K_r, pygame.K_RETURN, pygame.K_SPACE):
+            self.app.audio.play("ui_confirm")
             self.app.retry_watch()
         elif event.key in (pygame.K_ESCAPE, pygame.K_q):
+            self.app.audio.play("ui_back")
             self.app.quit_to_menu()
 
     def update(self, dt: float) -> None:
         super().update(dt)
         self.stars.update(dt, 0.3)
+
+    def _gameover_ext(self, ctx):
+        fw, fh, ox, oy = ctx
+        key = (fw, fh, ox, oy)
+        cache = getattr(self, "_ext_cache", None)
+        if cache is None:
+            cache = self._ext_cache = {}
+        if cache.get("key") != key:
+            cache.clear()
+            cache["key"] = key
+            cache["sky"] = art.build_sky_ext(S.NEBULA_C, seed=77, fw=fw, fh=fh, ox=ox, oy=oy)
+        return cache
+
+    def draw_frame(self, frame: pygame.Surface, origin: tuple[int, int]) -> None:
+        fw, fh = frame.get_size()
+        ox, oy = origin
+        ext = self._gameover_ext((fw, fh, ox, oy))
+        frame.blit(ext["sky"], (0, 0))
+        self.stars.draw(frame, self.t, frame=(fw, fh))
+        pygame.draw.rect(frame, S.RED_DIM, (0, oy, fw, 2))
+        pygame.draw.rect(frame, S.RED_DIM, (0, oy + S.HEIGHT - 2, fw, 2))
+
+    def draw_overlay(self, surf: pygame.Surface) -> None:
+        # glitch title
+        ox = int(math.sin(self.t * 3.1) * 2)
+        font.draw(surf, "СИГНАЛ ПОТЕРЯН", S.WIDTH / 2 + ox, 88, S.HUD_RED, 3, "center", shadow=S.INK)
+        font.draw(surf, "СИГНАЛ ПОТЕРЯН", S.WIDTH / 2 - ox, 88, S.MAGENTA_DIM, 3, "center")
+        reason = "КОРПУС РАЗРУШЕН" if self.reason == "hull" else "КОЛОНИЯ ПОТЕРЯНА"
+        font.draw(surf, reason, S.WIDTH / 2, 120, S.STEEL, 1, "center")
+        panel(surf, (120, 142, S.WIDTH - 240, 72), 150, S.RED_DIM)
+        rows = [
+            ("ВАХТА", f"{self.stats.get('watch', 1)}/{campaign.total_watches()}"),
+            ("СЧЁТ", f"{self.stats.get('score', 0):06d}"),
+            ("УНИЧТОЖЕНО", str(self.stats.get("kills", 0))),
+            ("ОСКОЛКИ", str(self.stats.get("shards", 0))),
+            ("ИСКРЫ", f"{self.stats.get('sparks', 0)} НЕ ЗАЧТЕНЫ"),
+        ]
+        y = 150
+        for label, value in rows:
+            font.draw(surf, label, 132, y, S.HUD_MUTED)
+            font.draw(surf, value, S.WIDTH - 132, y, S.WHITE, 1, "right")
+            y += 13
+        if int(self.t * 2) % 2 == 0:
+            font.draw(surf, "R — ПОВТОРИТЬ ВАХТУ", S.WIDTH / 2, 244, S.AMBER, 1, "center")
+        font.draw(surf, "ESC / Q — В МЕНЮ", S.WIDTH / 2, 262, S.HUD_MUTED, 1, "center")
 
     def draw(self, surf: pygame.Surface) -> None:
         surf.blit(self.sky, (0, 0))
@@ -2734,7 +3574,7 @@ class GameOverScene(Scene):
         font.draw(surf, reason, S.WIDTH / 2, 120, S.STEEL, 1, "center")
         panel(surf, (120, 142, S.WIDTH - 240, 72), 150, S.RED_DIM)
         rows = [
-            ("ВАХТА", f"{self.stats.get('watch', 1)}/{S.WATCH_COUNT}"),
+            ("ВАХТА", f"{self.stats.get('watch', 1)}/{campaign.total_watches()}"),
             ("СЧЁТ", f"{self.stats.get('score', 0):06d}"),
             ("УНИЧТОЖЕНО", str(self.stats.get("kills", 0))),
             ("ОСКОЛКИ", str(self.stats.get("shards", 0))),
@@ -2769,16 +3609,82 @@ class EpilogueScene(Scene):
         self.scroll = 0.0
 
     def on_enter(self) -> None:
-        self.app.audio.music("ending")
+        self.app.audio.music(f"ending_{self.kind}")
+        if self.kind == "silence":
+            self.app.audio.stop_ambience()
+        else:
+            self.app.audio.ambience("colony")
+        # Epilogue replays the ending's own version of the beacon signal.
+        self.app.audio.play(f"beacon_{self.kind}", 0.55)
 
     def handle_event(self, event) -> None:
         if event.type == pygame.KEYDOWN and event.key in (pygame.K_RETURN, pygame.K_SPACE, pygame.K_ESCAPE):
-            self.app.audio.play("ui_big")
+            self.app.audio.play("ui_confirm")
             self.app.show_credits()
 
     def update(self, dt: float) -> None:
         super().update(dt)
         self.stars.update(dt, 0.25)
+
+    def _epilogue_ext(self, ctx):
+        fw, fh, ox, oy = ctx
+        key = (fw, fh, ox, oy)
+        cache = getattr(self, "_ext_cache", None)
+        if cache is None:
+            cache = self._ext_cache = {}
+        if cache.get("key") != key:
+            extra_h = max(0, fh - (oy + S.HEIGHT))
+            cache.clear()
+            cache["key"] = key
+            cache["sky"] = art.build_sky_ext(
+                S.NEBULA_C if self.kind != "true" else S.NEBULA_B, seed=90,
+                fw=fw, fh=fh, ox=ox, oy=oy)
+            cache["colony"] = art.build_colony(width=fw, cx=fw // 2, extra_h=extra_h)
+            cache["beam"] = art.build_beam_ext(oy + S.HEIGHT)
+        return cache
+
+    def draw_frame(self, frame: pygame.Surface, origin: tuple[int, int]) -> None:
+        fw, fh = frame.get_size()
+        ox, oy = origin
+        ext = self._epilogue_ext((fw, fh, ox, oy))
+        frame.blit(ext["sky"], (0, 0))
+        art.blit_planet(frame, self.planet, ox + 542, oy + 64)
+        pulse = 0.84 + 0.16 * math.sin(self.t * 1.7)
+        beam_alpha = 130 if self.kind == "true" else 60
+        beam = ext["beam"]
+        beam.set_alpha(int(max(0, min(255, beam_alpha * pulse))))
+        frame.blit(beam, (ox + S.WIDTH // 2 - beam.get_width() // 2, 0))
+        art.blit_glow(frame, ox + S.WIDTH / 2, oy + S.GROUND_Y - 12, 48, S.AMBER, 74 + int(28 * pulse))
+        art.blit_glow(frame, ox + S.WIDTH / 2, oy + S.GROUND_Y - 14, 18, S.AMBER_HOT, 130 + int(50 * pulse))
+        frame.blit(ext["colony"], (0, oy + S.HEIGHT - self.colony.get_height()))
+        self.stars.draw(frame, self.t, frame=(fw, fh))
+        letterbox_frame(frame, 24, 40, origin)
+
+    def draw_overlay(self, surf: pygame.Surface) -> None:
+        font.draw(surf, self.info["title"], S.WIDTH / 2, 42, S.AMBER if self.kind == "true" else S.HUD_MAGENTA, 3, "center", shadow=S.INK)
+        font.draw(surf, self.info["subtitle"], S.WIDTH / 2, 68, S.STEEL, 1, "center")
+        font.draw_wrapped(surf, self.info["epilogue"], 60, 86, S.WHITE, S.WIDTH - 120, 1, 3, S.INK)
+        if self.echo is not None:
+            summary, tail = self.echo
+            font.draw(surf, summary, S.WIDTH / 2, 132, S.AMBER, 1, "center", shadow=S.INK)
+            font.draw(surf, tail, S.WIDTH / 2, 144, S.CYAN, 1, "center", shadow=S.INK)
+            panel_y = 160
+        else:
+            panel_y = 136
+        panel(surf, (120, panel_y, S.WIDTH - 240, 58), 130, S.CYAN_DARK)
+        rows = [
+            ("ИТОГОВЫЙ СЧЁТ", f"{self.stats.get('score', 0):06d}"),
+            ("ОСКОЛКИ ПАМЯТИ", str(self.stats.get("shards", 0))),
+            ("УНИЧТОЖЕНО ВРАГОВ", str(self.stats.get("kills", 0))),
+        ]
+        y = panel_y + 8
+        for label, value in rows:
+            font.draw(surf, label, 134, y, S.HUD_MUTED)
+            font.draw(surf, value, S.WIDTH - 134, y, S.WHITE, 1, "right")
+            y += 13
+        font.draw(surf, "ENTER — ТИТРЫ", S.WIDTH / 2, 282, S.CYAN, 1, "center")
+        if int(self.t * 2) % 2 == 0:
+            font.draw(surf, "СПАСИБО ЗА ИГРУ", S.WIDTH / 2, 298, S.HUD_MUTED, 1, "center")
 
     def draw(self, surf: pygame.Surface) -> None:
         draw_background(surf, self.sky, self.planet, self.colony, self.beam, self.t, 542, 64,
@@ -2877,11 +3783,12 @@ class CreditsScene(Scene):
         return last + self.depth_span * (self.Z_FADE_END - 1.0) + 24.0
 
     def on_enter(self) -> None:
-        self.app.audio.music("ending")
+        self.app.audio.music("credits")
+        self.app.audio.ambience("colony")
 
     def handle_event(self, event) -> None:
         if event.type == pygame.KEYDOWN and event.key in (pygame.K_RETURN, pygame.K_SPACE, pygame.K_ESCAPE):
-            self.app.audio.play("ui_big")
+            self.app.audio.play("ui_confirm")
             if not self.finished:
                 self.finished = True
             else:
@@ -2940,6 +3847,40 @@ class CreditsScene(Scene):
                 scaled.set_alpha(alpha_i)
             surf.blit(scaled, (int(round(cx)) - w // 2, y))
         return depth
+
+    def draw_frame(self, frame: pygame.Surface, origin: tuple[int, int]) -> None:
+        fw, fh = frame.get_size()
+        frame.fill(S.VOID)
+        self.stars.draw(frame, self.t, frame=(fw, fh))
+
+    def draw_overlay(self, surf: pygame.Surface) -> None:
+        if not self.finished:
+            width, height = surf.get_size()
+            last_depth = 0.0
+            for line, offset in zip(self._line_surfaces, self.offsets):
+                depth = self._draw_crawl_line(surf, line, offset)
+                if depth is not None:
+                    last_depth = max(last_depth, depth)
+            if last_depth > (self.Z_FADE_START + self.Z_FADE_END) * 0.5:
+                font.draw(surf, "ENTER — ПРОПУСТИТЬ", width / 2, height - 12, S.CYAN_DIM, 1, "center")
+            return
+        art.blit_glow(surf, S.WIDTH / 2, 100, 60, S.AMBER, 26)
+        font.draw(surf, "ЭХО-7", S.WIDTH / 2, 82, S.AMBER, 4, "center", shadow=S.INK)
+        font.draw(surf, "МАЯК ГОРИТ, ПОКА МЫ ПОМНИМ", S.WIDTH / 2, 122, S.STEEL, 1, "center")
+        panel(surf, (150, 148, S.WIDTH - 300, 62), 130, S.CYAN_DARK)
+        rows = [
+            ("СЧЁТ", f"{self.stats.get('score', 0):06d}"),
+            ("ОСКОЛКИ", str(self.stats.get("shards", 0))),
+            ("УНИЧТОЖЕНО", str(self.stats.get("kills", 0))),
+        ]
+        y = 158
+        for label, value in rows:
+            font.draw(surf, label, 162, y, S.HUD_MUTED)
+            font.draw(surf, value, S.WIDTH - 162, y, S.WHITE, 1, "right")
+            y += 13
+        if int(self.t * 2) % 2 == 0:
+            font.draw(surf, "ENTER — В МЕНЮ", S.WIDTH / 2, 288, S.CYAN, 1, "center")
+        font.draw(surf, "СПАСИБО, ЧТО ДОСМОТРЕЛ ДО КОНЦА.", S.WIDTH / 2, 306, S.HUD_MUTED, 1, "center")
 
     def draw(self, surf: pygame.Surface) -> None:
         surf.fill(S.VOID)

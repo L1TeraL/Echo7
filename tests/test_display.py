@@ -316,3 +316,159 @@ def test_no_in_game_fullscreen_or_small_window_toggle(app) -> None:
     assert app._windowed_size == flags_before
     app.toggle_fullscreen()
     assert app.fullscreen is False
+
+
+@pytest.mark.parametrize(
+    "size,expected",
+    [
+        ((800, 600), (640, 480, 0, 60)),
+        ((1024, 768), (640, 480, 0, 60)),
+        ((1280, 720), (640, 360, 0, 0)),
+        ((1920, 1200), (640, 400, 0, 20)),
+        ((1680, 1050), (640, 400, 0, 20)),
+        ((2560, 1080), (854, 360, 107, 0)),
+        ((1512, 944), (640, 400, 0, 20)),
+    ],
+)
+def test_full_bleed_frame_geometry_matches_window_aspect(app, size, expected) -> None:
+    app.pixel_perfect = False
+    app.window = pygame.Surface(size)
+    app._sync_view_rect()
+    assert (*app.frame_size, *app.frame_origin) == expected
+    fw, fh = app.frame_size
+    ox, oy = app.frame_origin
+    assert (fw - 2 * ox, fh - 2 * oy) == (S.WIDTH, S.HEIGHT)
+    assert app.frame.get_size() == (fw, fh)
+    # The safe 640x360 canvas stays mapped onto the physical 16:9 view_rect.
+    r = app.view_rect
+    assert r.width / r.height == pytest.approx(S.WIDTH / S.HEIGHT, rel=0.01)
+
+
+def test_pixel_perfect_frame_geometry_adds_symmetric_margins(app) -> None:
+    app.pixel_perfect = True
+    app.window = pygame.Surface((1366, 768))
+    app._sync_view_rect()
+    assert app.frame_size == (684, 384)
+    assert app.frame_origin == (22, 12)
+    assert app.view_scale == pytest.approx(2.0)
+
+
+def test_extended_frame_background_is_continuous_without_edge_strips(app) -> None:
+    from game import scenes
+
+    scene = scenes.TitleScene(app)
+    app.scene = scene
+    app.pixel_perfect = False
+    for size in ((800, 600), (1920, 1200), (2560, 1080)):
+        app.window = pygame.Surface(size)
+        app._sync_view_rect()
+        fw, fh = app.frame_size
+        ox, oy = app.frame_origin
+        frame = app.frame
+        frame.fill((0, 0, 0))
+        scene.draw_frame(frame, (ox, oy))
+        # The extended sky/colony/foreground is drawn as real progressive art
+        # over the whole frame: the outermost rows/columns are not single-
+        # colour strips copied from the safe canvas edge.
+        row_colors = {frame.get_at((x, 0))[:3] for x in range(0, fw, 2)}
+        bottom_colors = {frame.get_at((x, fh - 1))[:3] for x in range(0, fw, 2)}
+        col_colors = {frame.get_at((0, y))[:3] for y in range(0, fh, 2)}
+        assert len(row_colors) > 8, (size, len(row_colors))
+        assert len(bottom_colors) > 1, (size, len(bottom_colors))
+        assert len(col_colors) > 8, (size, len(col_colors))
+        # Pixels just outside the safe crop are painted from the extended art,
+        # not copied verbatim from the canvas edge (old filler behaviour).
+        safe = frame.subsurface((ox, oy, S.WIDTH, S.HEIGHT))
+        if oy > 0:
+            edge = pygame.image.tobytes(safe.subsurface((0, 0, S.WIDTH, 1)), "RGB")
+            margin = pygame.image.tobytes(frame.subsurface((ox, oy - 1, S.WIDTH, 1)), "RGB")
+            assert margin != edge
+        elif ox > 0:
+            edge = pygame.image.tobytes(safe.subsurface((0, 0, 1, S.HEIGHT)), "RGB")
+            margin = pygame.image.tobytes(frame.subsurface((ox - 1, oy, 1, S.HEIGHT)), "RGB")
+            assert margin != edge
+        # The safe crop is pixel-exact from the same frame, and overlays still
+        # land on the 640x360 gameplay canvas.
+        app.canvas.fill((1, 2, 3))
+        app._render_frame((fw, fh, ox, oy))
+        assert app.canvas.get_size() == (S.WIDTH, S.HEIGHT)
+        safe = frame.subsurface((ox, oy, S.WIDTH, S.HEIGHT))
+        assert pygame.image.tobytes(safe, "RGB") == pygame.image.tobytes(app.canvas, "RGB")
+
+
+def test_all_frame_scenes_render_on_non_16_9_window(app) -> None:
+    from game import intermission, level_select, station, story, workshop, scenes
+
+    app.pixel_perfect = False
+    app.quality = {"bloom": False, "chroma": False, "grain": False}
+    app.window = pygame.Surface((800, 600))
+    app._sync_view_rect()
+    play = scenes.PlayScene(app, LEVEL_BY_INDEX[1])
+    arena = scenes.PlayScene(app, LEVEL_BY_INDEX[9])
+    arena.debug_enter_arena("harvester")
+    entries = [
+        scenes.TitleScene(app),
+        scenes.DialogueScene(app, [story.Line("СОВА", "ТЕКСТ", "sova")], lambda: None),
+        play,
+        arena,
+        scenes.CreditsScene(app, {"score": 1, "shards": 2, "kills": 3}),
+        workshop.WorkshopScene(app),
+        intermission.IntermissionScene(app, 2),
+        level_select.LevelSelectScene(app),
+        station.DayShiftScene(app, 1, 2, briefing=False),
+    ]
+    for scene in entries:
+        app.scene = scene
+        assert callable(getattr(scene, "draw_frame", None))
+        assert callable(getattr(scene, "draw_overlay", None))
+        app.frame.fill((0, 0, 0))
+        app.draw()
+        assert app.frame_size == (640, 480)
+        assert app.frame_origin == (0, 60)
+        # Non-trivial rendered content in both frame and canvas.
+        frame_bytes = pygame.image.tobytes(app.frame, "RGB")
+        assert frame_bytes != b"\x00" * len(frame_bytes), type(scene).__name__
+        assert app.canvas.get_size() == (S.WIDTH, S.HEIGHT)
+
+
+def test_title_help_rows_readable_without_removed_explanations(app) -> None:
+    from game import font, scenes
+
+    title = scenes.TitleScene(app)
+    calls: list[tuple[str, pygame.Rect]] = []
+    real_draw = font.draw
+
+    def tracking_draw(surface, text, x, y, color, scale=1, align="left",
+                      shadow=None, shadow_offset=1):
+        rect = real_draw(surface, text, x, y, color, scale, align, shadow, shadow_offset)
+        calls.append((str(text), rect.copy()))
+        return rect
+
+    font.draw = tracking_draw
+    try:
+        title.draw_help(app.canvas, shade=False)
+    finally:
+        font.draw = real_draw
+    texts = [text for text, _rect in calls]
+    joined = "\n".join(texts)
+    assert "ЦЕЛЬ:" not in joined
+    assert "КОМБО РАСТЁТ БЕЗ УРОНА" not in joined
+    required = [
+        "← → / A D", "↑ ↓ / W S", "ПРОБЕЛ / Z / ЛКМ", "МЫШЬ", "SHIFT",
+        "CTRL / X", "1–5 — СМЕНА ОРУЖИЯ", "P", "Q", "M", "ESC", "F2",
+        "ДВИЖЕНИЕ", "ВЫСОТА", "ОГОНЬ В СТОРОНУ ПРИЦЕЛА",
+        "ПРИЦЕЛ 360 ГРАДУСОВ", "РЫВОК (НЕУЯЗВИМОСТЬ)", "ТОЧНЫЙ ХОД",
+        "В АКТИВНОМ БОЮ", "ПАУЗА", "ВЫХОД В МЕНЮ ИЗ ПАУЗЫ", "ЗВУК",
+        "НАЗАД / ПАУЗА / ПРОПУСК / В МЕНЮ", "ВЫБОР УРОВНЯ (ВРЕМЕННО)",
+        "ENTER — НАЗАД",
+    ]
+    for text in required:
+        assert text in texts, text
+    panel = pygame.Rect(40, 26, S.WIDTH - 80, S.HEIGHT - 52)
+    for text, rect in calls:
+        assert panel.contains(rect), (text, rect, panel)
+    # No text boxes overlap each other.
+    for i in range(len(calls)):
+        for j in range(i + 1, len(calls)):
+            r1, r2 = calls[i][1], calls[j][1]
+            assert not r1.colliderect(r2), (calls[i][0], calls[j][0], r1, r2)

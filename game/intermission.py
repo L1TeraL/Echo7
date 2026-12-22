@@ -13,6 +13,8 @@ import pygame
 from . import art
 from . import cutscene_art
 from . import font
+from . import frame as F
+from . import campaign
 from . import progression
 from . import settings as S
 from . import station_story
@@ -32,18 +34,20 @@ NUMBER_KEYS = {
     pygame.K_2: 1,
     pygame.K_3: 2,
     pygame.K_4: 3,
+    pygame.K_5: 4,
     pygame.K_KP1: 0,
     pygame.K_KP2: 1,
     pygame.K_KP3: 2,
     pygame.K_KP4: 3,
+    pygame.K_KP5: 4,
 }
 
 SUMMARY_RECT = pygame.Rect(56, 58, 302, 224)
 MENU_RECT = pygame.Rect(374, 58, 210, 224)
 WEAPON_RECT = pygame.Rect(76, 40, 488, 266)
 
-MAIN_HINT = "↑↓ ВЫБОР   ENTER ОК   1–4 ОРУЖИЕ   B МАСТЕРСКАЯ   ESC МЕНЮ"
-WEAPON_HINT = "↑↓ ВЫБОР   1–4 ОРУЖИЕ   ENTER ВЫБРАТЬ   B МАСТЕРСКАЯ   ESC НАЗАД"
+MAIN_HINT = "↑↓ ВЫБОР   ENTER ОК   1–5 ОРУЖИЕ   B МАСТЕРСКАЯ   ESC МЕНЮ"
+WEAPON_HINT = "↑↓ ВЫБОР   1–5 ОРУЖИЕ   ENTER ВЫБРАТЬ   B МАСТЕРСКАЯ   ESC НАЗАД"
 MESSAGE_TIME = 1.8
 
 
@@ -106,7 +110,7 @@ class IntermissionScene(Scene):
 
     @property
     def pending_day(self) -> int | None:
-        day = station_story.DAY_AFTER_WATCH.get(self.watch)
+        day = campaign.day_after_watch(self.watch)
         done = set(self.progress.get("days_done", []))
         if day is not None and day not in done:
             return day
@@ -115,9 +119,13 @@ class IntermissionScene(Scene):
     def next_step_text(self) -> str:
         if self.pending_day is not None:
             return "ДАЛЬШЕ: СМЕНА НА СТАНЦИИ"
-        if self.watch >= S.WATCH_COUNT:
+        nxt = campaign.next_watch(self.watch)
+        if nxt is None:
             return "ДАЛЬШЕ: КОНЦОВКА"
-        return f"ДАЛЬШЕ: ВАХТА {self.watch + 1}"
+        chapter = campaign.chapter_for_watch(nxt)
+        if chapter is not None and chapter.id == 2:
+            return f"ДАЛЬШЕ: ВАХТА {campaign.local_watch_index(nxt)} (ГЛАВА 2)"
+        return f"ДАЛЬШЕ: ВАХТА {nxt}"
 
     def _active_index(self) -> int:
         active = progression.active_weapon(self.progress)
@@ -149,7 +157,8 @@ class IntermissionScene(Scene):
     # -- lifecycle -----------------------------------------------------
     def on_enter(self) -> None:
         try:
-            self.app.audio.music("menu")
+            self.app.audio.music("intermission")
+            self.app.audio.ambience("colony")
         except Exception:
             pass
 
@@ -166,7 +175,7 @@ class IntermissionScene(Scene):
     # -- actions -------------------------------------------------------
     def continue_to_next(self) -> None:
         """Leave the intermission and start the pending day/next watch."""
-        self._play("ui_big")
+        self._play("ui_confirm")
         if self.on_continue is not None:
             self.on_continue()
         else:
@@ -177,20 +186,23 @@ class IntermissionScene(Scene):
         self.weapon_index = self._active_index()
         self.message = ""
         self.message_t = 0.0
-        self._play("ui")
+        self._play("ui_confirm")
 
     def close_weapons(self) -> None:
         self.mode = "main"
-        self._play("ui")
+        self._play("ui_back")
 
     def open_workshop(self) -> None:
         if self.workshop is not None:
             return
         self.workshop = workshop_mod.WorkshopPanel(self.app)
-        self._play("ui")
+        self._play("ui_confirm")
 
     def close_workshop(self) -> None:
         self.workshop = None
+        stop = getattr(self.app.audio, "stop_preview", None)
+        if callable(stop):
+            stop()
 
     def quick_select(self, slot: int) -> bool:
         """Main-screen hotkey 1-4: select an owned weapon immediately."""
@@ -201,11 +213,11 @@ class IntermissionScene(Scene):
         self.weapon_index = slot
         if weapon_id not in progression.owned_weapons(self.progress):
             self._say("НЕ КУПЛЕНО", good=False)
-            self._play("ui")
+            self._play("ui_denied")
             return False
         if progression.select_weapon(self.progress, weapon_id):
             self._persist()
-            self._play("ui_big", 0.72)
+            self._play("weapon_switch", 0.62)
             self._say("ВЫБРАНО", good=True)
             return True
         return False
@@ -216,11 +228,11 @@ class IntermissionScene(Scene):
         spec = progression.WEAPONS[weapon_id]
         if weapon_id not in progression.owned_weapons(self.progress):
             self._say("НЕ КУПЛЕНО", good=False)
-            self._play("ui")
+            self._play("ui_denied")
             return False
         if progression.select_weapon(self.progress, weapon_id):
             self._persist()
-            self._play("ui_big", 0.72)
+            self._play("weapon_switch", 0.62)
             self._say("ВЫБРАНО", good=True)
             return True
         return False
@@ -234,7 +246,7 @@ class IntermissionScene(Scene):
         elif item == "МАСТЕРСКАЯ":
             self.open_workshop()
         elif item == "В ГЛАВНОЕ МЕНЮ":
-            self._play("ui_big")
+            self._play("ui_back")
             self.app.quit_to_menu()
 
     # -- input ---------------------------------------------------------
@@ -265,7 +277,7 @@ class IntermissionScene(Scene):
         elif key == pygame.K_b:
             self.open_workshop()
         elif key in (pygame.K_ESCAPE, pygame.K_q):
-            self._play("ui")
+            self._play("ui_back")
             self.app.quit_to_menu()
         elif key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
             self.activate_main()
@@ -289,6 +301,63 @@ class IntermissionScene(Scene):
             self.activate_weapon()
 
     # -- drawing -------------------------------------------------------
+    def _inter_ext(self, ctx):
+        fw, fh, ox, oy = ctx
+        key = (fw, fh, ox, oy)
+        cache = getattr(self, "_ext_cache", None)
+        if cache is None:
+            cache = self._ext_cache = {}
+        if cache.get("key") != key:
+            extra_h = max(0, fh - (oy + S.HEIGHT))
+            cache.clear()
+            cache["key"] = key
+            cache["colony"] = art.dim_sprite(
+                art.build_colony(width=fw, cx=fw // 2, extra_h=extra_h), 0.58)
+            top = pygame.Surface((S.WIDTH, 46), pygame.SRCALPHA)
+            for y in range(46):
+                top.fill((*S.VOID, int(140 * (1 - y / 46))), (0, y, S.WIDTH, 1))
+            cache["top"] = top
+            bottom = pygame.Surface((S.WIDTH, 40), pygame.SRCALPHA)
+            for y in range(40):
+                bottom.fill((*S.VOID, int(165 * (y / 40))), (0, y, S.WIDTH, 1))
+            cache["bottom"] = bottom
+        return cache
+
+    def draw_frame(self, frame: pygame.Surface, origin: tuple[int, int]) -> None:
+        fw, fh = frame.get_size()
+        ox, oy = origin
+        ext = self._inter_ext((fw, fh, ox, oy))
+        F.cover_fill(frame, self.backdrop, cache=ext, key=("backdrop", fw, fh))
+        shade = pygame.Surface((fw, fh), pygame.SRCALPHA)
+        shade.fill((*S.VOID, 62))
+        frame.blit(shade, (0, 0))
+        self.stars.draw(frame, self.t, frame=(fw, fh))
+        art.blit_planet(frame, self.planet, ox + 540, oy + 96)
+        base_h = art.build_colony().get_height()
+        frame.blit(ext["colony"], (0, oy + S.HEIGHT - base_h))
+        dim = pygame.Surface((fw, fh), pygame.SRCALPHA)
+        dim.fill((*S.VOID, 70))
+        frame.blit(dim, (0, 0))
+        # Keep the title and the bottom control hint clear of the colony line.
+        F.vshade_top(frame, ext["top"], oy, 46)
+        F.vshade_bottom(frame, ext["bottom"], oy, 40)
+        if self.mode == "weapons":
+            wash = pygame.Surface((fw, fh), pygame.SRCALPHA)
+            wash.fill((*S.VOID, 140))
+            frame.blit(wash, (0, 0))
+        if self.workshop is not None:
+            wash = pygame.Surface((fw, fh), pygame.SRCALPHA)
+            wash.fill((*S.VOID, 188))
+            frame.blit(wash, (0, 0))
+
+    def draw_overlay(self, surf: pygame.Surface) -> None:
+        if self.mode == "weapons":
+            self._draw_weapons(surf, shade=False)
+        else:
+            self._draw_main(surf)
+        if self.workshop is not None:
+            self.workshop.draw(surf, shade=False)
+
     def draw(self, surf: pygame.Surface) -> None:
         self._draw_background(surf)
         if self.mode == "weapons":
@@ -399,10 +468,11 @@ class IntermissionScene(Scene):
         font.draw(surf, MAIN_HINT, S.WIDTH // 2, 302, S.CYAN_DIM, 1,
                   "center", shadow=S.INK)
 
-    def _draw_weapons(self, surf: pygame.Surface) -> None:
-        shade = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
-        shade.fill((*S.VOID, 140))
-        surf.blit(shade, (0, 0))
+    def _draw_weapons(self, surf: pygame.Surface, shade: bool = True) -> None:
+        if shade:
+            wash = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
+            wash.fill((*S.VOID, 140))
+            surf.blit(wash, (0, 0))
         r = WEAPON_RECT
         chamfer_panel(surf, r, S.DEEP, 240, S.CYAN_DIM, 4, S.AMBER)
         font.draw(surf, "ВЫБОР ОРУЖИЯ", r.x + 18, r.y + 10, S.AMBER, 2,
@@ -416,9 +486,9 @@ class IntermissionScene(Scene):
         active = self.active_weapon
         rows_x = r.x + 14
         rows_w = r.w - 28
-        top = r.y + 40
-        row_h = 30
-        step = 34
+        top = r.y + 38
+        row_h = 25
+        step = 28
         for i, weapon_id in enumerate(progression.WEAPON_ORDER):
             spec = progression.WEAPONS[weapon_id]
             row = pygame.Rect(rows_x, top + i * step, rows_w, row_h)
@@ -429,11 +499,11 @@ class IntermissionScene(Scene):
             pygame.draw.rect(surf, border, row, 1)
             if sel:
                 pygame.draw.rect(surf, S.AMBER, (row.x, row.y + 3, 2, row.h - 6))
-                font.draw(surf, "▸", row.x + 6, row.y + 11, S.AMBER, 1)
-            font.draw(surf, str(i + 1), row.x + 18, row.y + 6,
+                font.draw(surf, "▸", row.x + 6, row.y + 8, S.AMBER, 1)
+            font.draw(surf, str(i + 1), row.x + 18, row.y + 4,
                       S.AMBER if weapon_id == active else S.CYAN, 1,
                       shadow=S.INK)
-            font.draw(surf, spec.name, row.x + 34, row.y + 6,
+            font.draw(surf, spec.name, row.x + 34, row.y + 4,
                       S.AMBER if sel else S.STEEL, 1, shadow=S.INK)
             if weapon_id == active:
                 status, col = "АКТИВНО", S.HUD_GREEN
@@ -441,16 +511,16 @@ class IntermissionScene(Scene):
                 status, col = "КУПЛЕНО", S.CYAN
             else:
                 status, col = "НЕ КУПЛЕНО", S.HUD_MUTED
-            font.draw(surf, status, row.right - 10, row.y + 6, col, 1,
+            font.draw(surf, status, row.right - 10, row.y + 4, col, 1,
                       "right", shadow=S.INK)
-            font.draw(surf, spec.role, row.x + 34, row.y + 18, S.HUD_MUTED, 1)
+            font.draw(surf, spec.role, row.x + 34, row.y + 14, S.HUD_MUTED, 1)
             if weapon_id not in owned:
                 font.draw(surf, f"{spec.price} ИСКР", row.right - 10,
-                          row.y + 18, S.AMBER, 1, "right")
+                          row.y + 14, S.AMBER, 1, "right")
 
         selected_id = progression.WEAPON_ORDER[self.weapon_index]
         spec = progression.WEAPONS[selected_id]
-        info_y = r.y + 184
+        info_y = r.y + 186
         font.draw(surf, f"РОЛЬ: {spec.role}", r.x + 18, info_y, S.WHITE, 1,
                   shadow=S.INK)
         if selected_id not in owned:

@@ -303,11 +303,16 @@ class WorkshopPreview:
     def _build(self, progress: dict) -> None:
         self.sandbox = None
         if self.tab_key == "weapons":
-            self.sandbox = PreviewSandbox(self.item_id)
+            spec = progression.WEAPONS.get(self.item_id)
+            if spec is not None and not getattr(spec, "beam", False):
+                self.sandbox = PreviewSandbox(self.item_id)
             return
         if self.tab_key == "ship" and self.item_id == "weapon":
             rate = progression.ship_stats(progress).get("fire_rate_mult", 1.0)
             weapon = self._active_weapon(progress)
+            spec = progression.WEAPONS.get(weapon)
+            if spec is None or getattr(spec, "beam", False):
+                return
             self.sandbox = PreviewSandbox(weapon)
             self.sandbox.player.fire_rate_mult = float(rate)
             self._base_rate = float(rate)

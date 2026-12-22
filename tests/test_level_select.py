@@ -14,9 +14,9 @@ def _key(app, key: int) -> None:
 
 def test_selector_lists_every_watch_and_day_with_supported_glyphs(app) -> None:
     entries = level_select.build_entries()
-    assert len(entries) == 15
-    assert [(kind, index) for kind, index, _ in entries[:12]] == [("watch", i) for i in range(1, 13)]
-    assert [(kind, index) for kind, index, _ in entries[12:]] == [("day", i) for i in (1, 2, 3)]
+    assert len(entries) == 32
+    assert [(kind, index) for kind, index, _ in entries[:26]] == [("watch", i) for i in range(1, 27)]
+    assert [(kind, index) for kind, index, _ in entries[26:]] == [("day", i) for i in (1, 2, 3, 4, 5, 6)]
     for _kind, _index, label in entries:
         assert label and label == label.upper()
         missing = {ch for ch in label if ch not in font.GLYPHS and ch != " "}
@@ -62,14 +62,15 @@ def test_selector_jumps_directly_into_any_day_without_briefing(app) -> None:
     _key(app, pygame.K_F2)
     selector = app.scene
     assert isinstance(selector, level_select.LevelSelectScene)
-    for day in (1, 2, 3):
-        selector.selected = 12 + day - 1
+    for day in (1, 2, 3, 4, 5, 6):
+        selector.selected = 26 + day - 1
         _key(app, pygame.K_RETURN)
         scene = app.scene
         assert isinstance(scene, station.DayShiftScene)
         assert scene.day == day
         assert scene.next_watch == level_select.DAY_NEXT_WATCH[day]
-        assert station_story.DAY_BEFORE_WATCH[scene.next_watch] == day
+        from game import campaign
+        assert campaign.day_before_watch(scene.next_watch) == day
         assert scene.state == "play"
         assert scene.rooms is scene.geometry.rooms
         assert scene.rooms["a"].collidepoint(*scene.player_start)

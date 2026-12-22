@@ -40,10 +40,19 @@ class WeaponSpec:
     # weapon.  Zero means every pellet leaves from the same muzzle along its
     # own angle.
     parallel_spacing: float = 0.0
+    # Chapter 2 plasma beam.  A beam weapon does not spawn projectiles; the
+    # battle scene drives it with the held fire button using these values.
+    beam: bool = False
+    beam_dps: float = 0.0
+    beam_duration: float = 0.0
+    beam_recharge: float = 0.0
+    beam_range: float = 0.0
+    beam_width: float = 0.0
+    beam_armor_mult: float = 1.0
 
 
-# Hotkey order 1-4 is fixed by the spec.
-WEAPON_ORDER = ("impulse", "fan", "lancet", "plasma")
+# Hotkey order 1-5 is fixed by the spec (1-4 first chapter, 5 added in ch. 2).
+WEAPON_ORDER = ("impulse", "fan", "lancet", "plasma", "beam")
 
 # Temporary "triple shot" pickup: every weapon gets two extra shots offset by
 # this angle (degrees) from the central aim.  A base triple-shot weapon keeps
@@ -86,6 +95,15 @@ WEAPONS: dict[str, WeaponSpec] = {
         role="Взрыв по площади",
         feature="Медленный сгусток: взрыв R64.8 при контакте или через 1.5 с. Рассыпает метеориты.",
         unlock_watch=7,
+    ),
+    "beam": WeaponSpec(
+        id="beam", name="ПЛАЗМЕННЫЙ ЛУЧ", price=180,
+        cooldown=0.0, rapid_cd=0.0, speed=0.0, damage=0,
+        role="Луч сквозь цели",
+        feature="Удержание: широкий плазменный луч бьёт всех на пути и особенно силён против брони. Перегревается и уходит на перезарядку.",
+        unlock_watch=13,
+        beam=True, beam_dps=22.0, beam_duration=3.2, beam_recharge=2.4,
+        beam_range=760.0, beam_width=15.0, beam_armor_mult=1.75,
     ),
 }
 
@@ -150,10 +168,89 @@ UPGRADE_ORDER: dict[str, tuple[str, ...]] = {
 
 TRACK_FIELD = {"ship": "ship_upgrades", "station": "station_upgrades"}
 
+
+# ---------------------------------------------------------------------------
+# Alien modifications (chapter 2)
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class AlienModSpec:
+    id: str
+    name: str
+    slot: str                 # "weapon" | "hull"
+    positive: str
+    negative: str
+    effects: dict
+    drop_watch: int = 0       # global watch that guarantees the drop
+
+
+ALIEN_MOD_ORDER = (
+    "gravity_plasma",
+    "amplified_impulse",
+    "warped_shot",
+    "biomech_engine",
+    "rebuilt_hull",
+)
+
+ALIEN_SLOTS = ("weapon", "hull")
+
+ALIEN_MODS: dict[str, AlienModSpec] = {
+    "gravity_plasma": AlienModSpec(
+        id="gravity_plasma", name="ГРАВИТАЦИОННАЯ ПЛАЗМА", slot="weapon",
+        positive="Взрыв плазмы стягивает врагов к центру.",
+        negative="Радиус взрыва меньше на 15%.",
+        effects={"gravity_pull": True, "splash_mult": 0.85},
+        drop_watch=15,
+    ),
+    "amplified_impulse": AlienModSpec(
+        id="amplified_impulse", name="УСИЛЕННЫЙ ИМПУЛЬС", slot="weapon",
+        positive="Импульс наносит +1 урон.",
+        negative="Перезарядка рывка +15%.",
+        effects={"impulse_bonus": 1, "dash_cd_mult": 1.15},
+        drop_watch=17,
+    ),
+    "warped_shot": AlienModSpec(
+        id="warped_shot", name="ИСКАЖЁННЫЙ СНАРЯД", slot="weapon",
+        positive="Снаряды летят по дуге и задевают новые цели.",
+        negative="Темп стрельбы ниже на 10%.",
+        effects={"warped_shot": True, "fire_rate_mult": 0.90},
+        drop_watch=18,
+    ),
+    "biomech_engine": AlienModSpec(
+        id="biomech_engine", name="БИОМЕХАНИЧЕСКИЙ ДВИГАТЕЛЬ", slot="hull",
+        positive="Скорость корабля +20%.",
+        negative="Броня корпуса -15.",
+        effects={"speed_mult": 1.20, "armor_bonus": -15},
+        drop_watch=16,
+    ),
+    "rebuilt_hull": AlienModSpec(
+        id="rebuilt_hull", name="ПЕРЕСТРОЕННЫЙ КОРПУС", slot="hull",
+        positive="Корпус +20, ёмкость щита +1.",
+        negative="Перезарядка рывка +15%.",
+        effects={"armor_bonus": 20, "shield_cap": 1, "dash_cd_mult": 1.15},
+        drop_watch=20,
+    ),
+}
+
+ALIEN_MODS_BY_WATCH: dict[int, str] = {}
+for _mod in ALIEN_MODS.values():
+    if _mod.drop_watch and _mod.drop_watch not in ALIEN_MODS_BY_WATCH:
+        ALIEN_MODS_BY_WATCH[_mod.drop_watch] = _mod.id
+
+# Gravity plasma tuning lives here so both battle scenes share it.
+GRAVITY_PLASMA = {
+    "radius": 96.0,
+    "strength": 240.0,
+    "duration": 1.25,
+    "splash_mult": 0.85,
+    "max_pulls": 8,
+}
+
 TOTAL_WEAPON_COST = sum(spec.price for spec in WEAPONS.values())
 TOTAL_SHIP_COST = sum(sum(spec.prices) for spec in UPGRADES["ship"].values())
 TOTAL_STATION_COST = sum(sum(spec.prices) for spec in UPGRADES["station"].values())
 TOTAL_CATALOG_COST = TOTAL_WEAPON_COST + TOTAL_SHIP_COST + TOTAL_STATION_COST
+TOTAL_ALIEN_MODS = len(ALIEN_MODS)
 
 
 # ---------------------------------------------------------------------------
@@ -195,8 +292,9 @@ def weapon_ids() -> tuple[str, ...]:
 
 
 def unlocked_watch(progress: dict) -> int:
-    """Furthest watch reached in the campaign (clamped to 1..WATCH_COUNT)."""
-    return max(1, min(S.WATCH_COUNT, _as_int(progress.get("unlocked"), 1)))
+    """Furthest watch reached in the whole campaign (clamped to 1..total)."""
+    from . import campaign
+    return max(1, min(campaign.total_watches(), _as_int(progress.get("unlocked"), 1)))
 
 
 def weapon_unlocked(progress: dict, weapon_id) -> bool:
@@ -269,6 +367,160 @@ def sanitize_profile(progress: dict) -> dict:
             value = raw.get(upgrade_id) if isinstance(raw, dict) else 0
             levels[upgrade_id] = _clamp_level(value, spec.max_level)
         progress[field] = levels
+    # Alien technology fields are optional: old saves simply have none.
+    raw_owned = progress.get("alien_mods_owned")
+    owned_mods: list[str] = []
+    if isinstance(raw_owned, (list, tuple)):
+        for value in raw_owned:
+            if (isinstance(value, str) and value in ALIEN_MODS
+                    and value not in owned_mods):
+                owned_mods.append(value)
+    progress["alien_mods_owned"] = owned_mods
+    raw_slots = progress.get("alien_mods")
+    if not isinstance(raw_slots, dict):
+        raw_slots = {}
+    slots: dict[str, str | None] = {}
+    for slot in ALIEN_SLOTS:
+        value = raw_slots.get(slot)
+        if (isinstance(value, str) and value in ALIEN_MODS
+                and ALIEN_MODS[value].slot == slot
+                and value in owned_mods):
+            slots[slot] = value
+        else:
+            slots[slot] = None
+    progress["alien_mods"] = slots
+    return progress
+
+
+# ---------------------------------------------------------------------------
+# Alien modifications API
+# ---------------------------------------------------------------------------
+
+def alien_mods_owned(progress: dict) -> list[str]:
+    raw = progress.get("alien_mods_owned")
+    owned: list[str] = []
+    if isinstance(raw, (list, tuple)):
+        for value in raw:
+            if isinstance(value, str) and value in ALIEN_MODS and value not in owned:
+                owned.append(value)
+    return owned
+
+
+def alien_slot(progress: dict, slot: str) -> str | None:
+    """Installed modification id in ``slot`` ("weapon" / "hull") or None."""
+    if slot not in ALIEN_SLOTS:
+        return None
+    raw = progress.get("alien_mods")
+    if not isinstance(raw, dict):
+        return None
+    value = raw.get(slot)
+    if (isinstance(value, str) and value in ALIEN_MODS
+            and ALIEN_MODS[value].slot == slot
+            and value in alien_mods_owned(progress)):
+        return value
+    return None
+
+
+def grant_alien_mod(progress: dict, mod_id: str) -> bool:
+    """Add a dropped modification to the inventory, once.  Auto-equips if empty."""
+    spec = ALIEN_MODS.get(mod_id) if isinstance(mod_id, str) else None
+    if spec is None:
+        return False
+    owned = alien_mods_owned(progress)
+    if mod_id in owned:
+        return False
+    owned.append(mod_id)
+    progress["alien_mods_owned"] = owned
+    slots = progress.get("alien_mods")
+    if not isinstance(slots, dict):
+        slots = {slot: None for slot in ALIEN_SLOTS}
+    if not slots.get(spec.slot):
+        slots[spec.slot] = mod_id
+    progress["alien_mods"] = {slot: slots.get(slot) for slot in ALIEN_SLOTS}
+    return True
+
+
+def install_alien_mod(progress: dict, mod_id: str) -> bool:
+    spec = ALIEN_MODS.get(mod_id) if isinstance(mod_id, str) else None
+    if spec is None or mod_id not in alien_mods_owned(progress):
+        return False
+    slots = progress.get("alien_mods")
+    if not isinstance(slots, dict):
+        slots = {slot: None for slot in ALIEN_SLOTS}
+    slots[spec.slot] = mod_id
+    progress["alien_mods"] = {slot: slots.get(slot) for slot in ALIEN_SLOTS}
+    return True
+
+
+def uninstall_alien_mod(progress: dict, slot: str) -> bool:
+    if slot not in ALIEN_SLOTS:
+        return False
+    slots = progress.get("alien_mods")
+    if not isinstance(slots, dict) or not slots.get(slot):
+        return False
+    slots[slot] = None
+    progress["alien_mods"] = {slot: slots.get(slot) for slot in ALIEN_SLOTS}
+    return True
+
+
+def alien_stats(progress: dict) -> dict:
+    """Combined effects of installed alien modifications (never mutates)."""
+    out = {
+        "speed_mult": 1.0,
+        "armor_bonus": 0,
+        "shield_cap": 0,
+        "dash_cd_mult": 1.0,
+        "fire_rate_mult": 1.0,
+        "impulse_bonus": 0,
+        "warped_shot": False,
+        "gravity_pull": False,
+        "splash_mult": 1.0,
+    }
+    for slot in ALIEN_SLOTS:
+        mod_id = alien_slot(progress, slot)
+        if mod_id is None:
+            continue
+        effects = ALIEN_MODS[mod_id].effects
+        if "speed_mult" in effects:
+            out["speed_mult"] *= float(effects["speed_mult"])
+        if "armor_bonus" in effects:
+            out["armor_bonus"] += int(effects["armor_bonus"])
+        if "shield_cap" in effects:
+            out["shield_cap"] += int(effects["shield_cap"])
+        if "dash_cd_mult" in effects:
+            out["dash_cd_mult"] *= float(effects["dash_cd_mult"])
+        if "fire_rate_mult" in effects:
+            out["fire_rate_mult"] *= float(effects["fire_rate_mult"])
+        if "impulse_bonus" in effects:
+            out["impulse_bonus"] += int(effects["impulse_bonus"])
+        if effects.get("warped_shot"):
+            out["warped_shot"] = True
+        if effects.get("gravity_pull"):
+            out["gravity_pull"] = True
+        if "splash_mult" in effects:
+            out["splash_mult"] *= float(effects["splash_mult"])
+    return out
+
+
+def gravity_plasma_enabled(progress: dict) -> bool:
+    return bool(alien_stats(progress)["gravity_pull"])
+
+
+def player_mod_kwargs(progress: dict) -> dict:
+    """Keyword arguments for Player(...) derived from alien modifications."""
+    alien = alien_stats(progress)
+    return {
+        "speed_mult": alien["speed_mult"],
+        "impulse_bonus": alien["impulse_bonus"],
+        "warped_shot": alien["warped_shot"],
+        "gravity_plasma": alien["gravity_pull"],
+        "plasma_splash_mult": alien["splash_mult"],
+    }
+
+
+def reset_alien_mods(progress: dict) -> dict:
+    progress["alien_mods_owned"] = []
+    progress["alien_mods"] = {slot: None for slot in ALIEN_SLOTS}
     return progress
 
 
@@ -325,12 +577,13 @@ def ship_stats(progress: dict) -> dict:
     engine = upgrade_level(progress, "ship", "engine")
     shield = upgrade_level(progress, "ship", "shield")
     weapon = upgrade_level(progress, "ship", "weapon")
+    alien = alien_stats(progress)
     return {
-        "armor_bonus": 15 * armor,
-        "dash_cd_mult": 1.0 - 0.10 * engine,
+        "armor_bonus": 15 * armor + alien["armor_bonus"],
+        "dash_cd_mult": (1.0 - 0.10 * engine) * alien["dash_cd_mult"],
         "start_shield": shield,
-        "shield_cap": 2 + shield,
-        "fire_rate_mult": 1.0 + 0.05 * weapon,
+        "shield_cap": 2 + shield + alien["shield_cap"],
+        "fire_rate_mult": (1.0 + 0.05 * weapon) * alien["fire_rate_mult"],
         "bullet_speed_mult": 1.0 + 0.05 * weapon,
     }
 
@@ -356,6 +609,8 @@ def has_workshop_progress(progress: dict) -> bool:
         return True
     if set(owned_weapons(progress)) != {"impulse"}:
         return True
+    if alien_mods_owned(progress):
+        return True
     return any(
         upgrade_level(progress, track, upgrade_id) > 0
         for track, ids in UPGRADE_ORDER.items()
@@ -370,4 +625,5 @@ def reset_workshop(progress: dict) -> dict:
     progress["active_weapon"] = "impulse"
     for track, ids in UPGRADE_ORDER.items():
         progress[TRACK_FIELD[track]] = {upgrade_id: 0 for upgrade_id in ids}
+    reset_alien_mods(progress)
     return progress

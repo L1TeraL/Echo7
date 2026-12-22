@@ -241,3 +241,18 @@ TASK_LABELS = {
     "airlock": "УДЕРЖАТЬ ШЛЮЗ",
     "core": "ЗАПУСТИТЬ РЕЗЕРВ",
 }
+
+
+
+# Chapter 2 days share non-Line metadata with the station module (titles,
+# barks, rooms, choices, logs).  Line-bearing prose stays in
+# game.chapter2.day_data so the chapter 1 dialogue digest is unchanged.
+import sys as _sys  # noqa: E402
+from .chapter2 import day_data as _ch2_day_data  # noqa: E402
+for _attr in (
+    "DAY_AFTER_WATCH", "DAY_BEFORE_WATCH", "DAY_TITLES", "DAY_TAGLINES",
+    "DAY_BARKS", "DAY_ROOM_BARKS", "KIT_LINES", "KIT_OBJECTIVES",
+    "ROOM_LABELS", "ROOM_SHORT", "CHOICE_PROMPTS", "DAY_CHOICES",
+    "CREW_LOGS",
+):
+    getattr(_sys.modules[__name__], _attr).update(getattr(_ch2_day_data, _attr))

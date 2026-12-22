@@ -18,12 +18,14 @@ import pygame
 
 from . import art
 from . import font
+from . import frame as F
 from . import progression
 from . import settings as S
 from . import station_art
 from . import station_fx
 from . import station_repair
 from . import station_story
+from . import voice_lines
 from . import workshop as workshop_mod
 from .fx import Fx
 from .scenes import Scene, bar, dialogue_bottom_height, draw_dialogue_box, letterbox
@@ -66,6 +68,25 @@ _ROOM_DATA = {
         "c": (0, 320, 650, 320),
         "d": (650, 320, 418, 320),
     },
+    # Chapter 2 shifts (days 4-6).  Ids 1-3 above are never touched.
+    4: {
+        "a": (0, 270, 430, 370),
+        "b": (0, 0, 430, 270),
+        "c": (430, 0, 638, 360),
+        "d": (430, 360, 638, 280),
+    },
+    5: {
+        "a": (0, 0, 480, 300),
+        "b": (480, 0, 588, 300),
+        "c": (0, 300, 560, 340),
+        "d": (560, 300, 508, 340),
+    },
+    6: {
+        "a": (0, 0, 400, 640),
+        "b": (400, 0, 668, 300),
+        "c": (400, 300, 334, 340),
+        "d": (734, 300, 334, 340),
+    },
 }
 
 _DOOR_DATA = {
@@ -87,13 +108,43 @@ _DOOR_DATA = {
         ("b", "d", (820, 283, 80, 73)),
         ("c", "d", (613, 477, 73, 80)),
     ],
+    4: [
+        ("a", "b", (200, 232, 80, 76)),
+        ("b", "c", (390, 100, 80, 73)),
+        ("c", "d", (640, 324, 80, 73)),
+        ("a", "d", (390, 450, 80, 80)),
+    ],
+    5: [
+        ("a", "b", (440, 110, 80, 73)),
+        ("a", "c", (200, 264, 80, 73)),
+        ("b", "d", (780, 264, 80, 73)),
+        ("c", "d", (520, 450, 80, 73)),
+    ],
+    6: [
+        ("a", "b", (360, 100, 80, 73)),
+        ("a", "c", (360, 450, 80, 80)),
+        ("b", "c", (520, 264, 80, 73)),
+        ("c", "d", (694, 470, 80, 73)),
+    ],
 }
 
 _START_DATA = {
     1: (267.0, 533.0),
     2: (93.0, 575.0),
     3: (67.0, 267.0),
+    4: (120.0, 540.0),
+    5: (130.0, 140.0),
+    6: (110.0, 540.0),
 }
+
+# Chapter 2 shifts borrow the visual theme of an existing deck while keeping
+# their own geometry and plans.
+_DAY_THEME = {1: 1, 2: 2, 3: 3, 4: 1, 5: 3, 6: 2}
+STATION_DAYS = tuple(range(1, 7))
+
+
+def theme_for_day(day: int) -> int:
+    return _DAY_THEME.get(int(day), 1)
 
 
 def _scaled_plan(plan: "DayPlan") -> "DayPlan":
@@ -145,11 +196,14 @@ def _build_geometry(day: int) -> StationGeometry:
     return StationGeometry(day, rooms, doors, _START_DATA[day])
 
 
-GEOMETRIES = {day: _build_geometry(day) for day in (1, 2, 3)}
+GEOMETRIES = {day: _build_geometry(day) for day in STATION_DAYS}
 
 
 def geometry_for(day: int) -> StationGeometry:
-    return GEOMETRIES[max(1, min(3, day))]
+    day = int(day)
+    if day not in GEOMETRIES:
+        day = 1
+    return GEOMETRIES[day]
 
 
 # Day 1 aliases kept for older callers and tests.
@@ -216,6 +270,24 @@ class Task:
             station_art.draw_airlock(surf, x, y, t, ratio)
         elif self.kind == "core":
             station_art.draw_core(surf, x, y, t, active=self.done)
+        elif self.kind in ("trace", "sample"):
+            # Organic trace / sample vial (procedural, readable at 640x360).
+            ix, iy = int(x), int(y)
+            pulse = 0.5 + 0.5 * math.sin(t * 4.0 + ix * 0.05)
+            if self.done:
+                pygame.draw.circle(surf, S.CYAN_DIM, (ix, iy), 8, 1)
+            else:
+                col = S.MAGENTA if self.kind == "trace" else S.CYAN
+                art.blit_glow(surf, ix, iy, 18, col, int(34 + 22 * pulse))
+                for k in range(5):
+                    a = t * 0.9 + math.tau * k / 5
+                    r = 9 + 3 * pulse if self.kind == "trace" else 7
+                    px = ix + int(math.cos(a) * r)
+                    py = iy + int(math.sin(a) * r)
+                    pygame.draw.circle(surf, S.AMBER_DIM if self.kind == "trace" else S.CYAN,
+                                       (px, py), 3, 1)
+                pygame.draw.circle(surf, S.WHITE if self.kind == "sample" else S.MAGENTA,
+                                   (ix, iy), 3)
         if not self.done:
             station_art.draw_marker(surf, x, y - 18, t, S.AMBER)
 
@@ -297,7 +369,12 @@ def _enemy_squad(day: int, room: str, base: list[tuple[str, float, float]],
 
 
 def build_plan(day: int) -> DayPlan:
-    day = max(1, min(3, day))
+    day = int(day)
+    if day not in STATION_DAYS:
+        day = 1
+    if day >= 4:
+        from .chapter2 import day_data
+        return day_data.build_plan(day)
     if day == 1:
         tasks = [
             Task("kit", "a", 96, 300, label="РЕМКОМПЛЕКТ"),
@@ -396,6 +473,7 @@ class Soyka:
         self.t = 0.0
         self.walk = 0.0
         self.moving = False
+        self._dash_was_cooling = False
         self.facing = "down"
         self.aim = pygame.Vector2(0, 1)
         self.alive = True
@@ -461,7 +539,22 @@ class Soyka:
 
         self.moving = move.length_squared() > 0 or self.dash_t > 0
         if self.moving:
+            before_step = self.walk
             self.walk += dt * 11.0
+            # Metal-deck footsteps tied to the walk cycle (heavier when
+            # carrying a charge); no sound while dashing.
+            if (
+                self.dash_t <= 0
+                and self.vel.length_squared() > 80.0
+                and int(self.walk / 3.1) != int(before_step / 3.1)
+            ):
+                scene.sfx("step_metal_carry" if scene.carrying else "step_metal", 0.24)
+
+        # Dash readiness chirp once the cooldown finishes.
+        cooling = self.dash_cd > 0.0
+        if self._dash_was_cooling and not cooling and self.alive:
+            scene.sfx("dash_ready", 0.3)
+        self._dash_was_cooling = cooling
 
         if keys.get("fire") and self.fire_t <= 0 and not scene.carrying:
             self.fire(scene)
@@ -555,6 +648,7 @@ class StationEnemy:
         self.dead = False
         self.fire_t = random.uniform(0.8, 2.2)
         self.melee_t = 0.0
+        self.warned = False
         self.day = day
         if kind == "dust":
             self.hp = 1 + (1 if day >= 2 else 0)
@@ -594,9 +688,14 @@ class StationEnemy:
                 scene.try_move(self, direction.x * self.speed * dt, direction.y * self.speed * dt)
             if dist < 15 * SCALE and self.melee_t <= 0:
                 self.melee_t = 1.1
+                scene.sfx("dust_lunge", 0.4)
                 player.hit(16, scene)
                 scene.fx.spark(player.pos.x, player.pos.y - 10, S.RED, 5, 80, 0.3, 1)
         else:
+            # Short audible charge-up before the spark fires (telegraph).
+            if not self.warned and self.fire_t < 0.42 and dist < 210 * SCALE:
+                self.warned = True
+                scene.sfx("spark_warn", 0.45)
             if dist < 230 * SCALE and dist > 1:
                 direction = delta / dist
                 if dist > 78 * SCALE:
@@ -608,6 +707,7 @@ class StationEnemy:
                     scene.try_move(self, strafe.x * self.speed * 0.7 * dt, strafe.y * self.speed * 0.7 * dt)
                 if self.fire_t <= 0 and dist < 210 * SCALE:
                     self.fire_t = max(1.4, 2.3 - self.day * 0.2)
+                    self.warned = False
                     direction = delta.normalize()
                     scene.bolts.append(Bolt(
                         self.pos.x, self.pos.y,
@@ -650,7 +750,19 @@ class ShardPickup:
 class DayShiftScene(Scene):
     def __init__(self, app, day: int, next_watch: int, briefing: bool = True):
         super().__init__(app)
-        self.day = max(1, min(3, day))
+        try:
+            day = int(day)
+        except (TypeError, ValueError):
+            day = 1
+        if day not in STATION_DAYS:
+            day = 1
+        self.day = day
+        self.theme = theme_for_day(day)
+        if day >= 4:
+            from .chapter2 import day_data
+            self._sd = day_data
+        else:
+            self._sd = station_story
         self.next_watch = next_watch
         self.geometry = geometry_for(self.day)
         self.rooms = self.geometry.rooms
@@ -663,6 +775,11 @@ class DayShiftScene(Scene):
         self.tasks = self.plan.tasks
         self.final_task = self.plan.final_task
         self.player = Soyka(*self.player_start)
+        self.day_hazards: list = []
+        self.large_creatures: list = []
+        if self.day >= 4:
+            from .chapter2.day_entities import make_creatures
+            self.day_hazards, self.large_creatures = make_creatures(self.day, self.geometry)
         self.enemies: list[StationEnemy] = []
         self.bullets: list[StationBullet] = []
         self.bolts: list[Bolt] = []
@@ -689,7 +806,7 @@ class DayShiftScene(Scene):
         self.finished = False
         self.fail_reason = ""
 
-        self.briefing_lines = list(station_story.DAY_INTROS.get(self.day, ()))
+        self.briefing_lines = list(self._sd.DAY_INTROS.get(self.day, ()))
         self.briefing_index = 0
         self.briefing_reveal = 0.0
         self.briefing_hold = 0.0
@@ -698,6 +815,12 @@ class DayShiftScene(Scene):
         self.radio_t = 0.0
         self.radio_queue: list[tuple[str, str]] = []
         self.low_o2_warned = False
+        # Runtime-only audio state for the shift.
+        self._low_o2_active = False
+        self._breath_t = 0.0
+        self._log_audio_stage = 0
+        self._log_audio_t = 0.0
+        self._briefing_cued = -1
         self.hold_task: Task | None = None
         self.focus: station_repair.FocusRepair | None = None
         self.mouse_active = False
@@ -712,27 +835,72 @@ class DayShiftScene(Scene):
             _clamp(self.player_start[1] - VIEW_H / 2, 0, WORLD_H - VIEW_H),
         )
         self.fx = Fx()
-        self.atmo = station_fx.Atmosphere(self.day)
+        self.atmo = station_fx.Atmosphere(self.theme)
         self.punch = 10
         self.bloom = 54
         self.keys: dict = {}
         self.view = pygame.Surface((VIEW_W, VIEW_H), 0, 32)
         self.fx_surface = pygame.Surface((WORLD_W, WORLD_H), pygame.SRCALPHA)
-        self.map = station_art.build_map(self.rooms, self.doors, self.day)
+        self.map = station_art.build_map(self.rooms, self.doors, self.theme)
         self.scanlines = art.build_scanlines(S.WIDTH, S.HEIGHT, 2)
         self.scanlines.set_alpha(34)
         self.vignette = art.build_vignette()
-        self.title = station_story.DAY_TITLES[self.day]
-        self.tagline = station_story.DAY_TAGLINES[self.day]
+        self.title = self._sd.DAY_TITLES[self.day]
+        self.tagline = self._sd.DAY_TAGLINES[self.day]
         if not briefing:
             self.start_play()
 
     # -- flow ----------------------------------------------------------
     def on_enter(self) -> None:
-        self.app.audio.music("space")
+        self.app.audio.music("station")
+        self.app.audio.ambience(f"station_day{self.theme}")
+        if self.state == "briefing" and self.briefing_lines:
+            self._cue_briefing_line()
+
+    def on_exit(self) -> None:
+        stop = getattr(self.app.audio, "stop_voice", None)
+        if callable(stop):
+            stop()
+        clear = getattr(self.app.audio, "clear_radio", None)
+        if callable(clear):
+            clear()
 
     def sfx(self, name: str, volume: float = 0.5) -> None:
+        if name == "shoot":
+            name = "shoot_rifle"
         self.app.audio.play(name, volume)
+
+    def _cue_briefing_line(self) -> None:
+        if not self.briefing_lines:
+            return
+        line = self.briefing_lines[min(self.briefing_index, len(self.briefing_lines) - 1)]
+        self._briefing_cued = self.briefing_index
+        cue = getattr(self.app.audio, "cue_dialogue_line", None)
+        if callable(cue):
+            cue(line.text, line.portrait)
+
+    def _radio_started(self, text: str, who: str) -> None:
+        cue = getattr(self.app.audio, "radio_cue", None)
+        if callable(cue):
+            cue(text, who, hold=self.radio_t)
+
+    def _update_audio_state(self, dt: float) -> None:
+        """Low-oxygen breathing (only when low!) and dash-ready chirp."""
+        ratio = self.oxygen / max(1.0, self.oxygen_max)
+        low = ratio <= 0.35
+        if low:
+            if not self._low_o2_active:
+                self._low_o2_active = True
+                self.sfx("o2_low", 0.5)
+                self._breath_t = 1.2
+            self._breath_t -= dt
+            if self._breath_t <= 0.0:
+                # Straining breath is audible only in the low-oxygen state
+                # and spaced out; it is never a constant loop.
+                self.sfx("breath_low", 0.42 if ratio > 0.15 else 0.52)
+                self._breath_t = 2.3 if ratio > 0.15 else 1.45
+        else:
+            self._low_o2_active = False
 
     def add_sparks(self, amount: int, x: float | None = None,
                    y: float | None = None, show: bool = False) -> None:
@@ -747,7 +915,13 @@ class DayShiftScene(Scene):
         self.state = "play"
         self.state_t = 0.0
         self.briefing_lines = []
-        self.radio(station_story.DAY_BARKS[self.day]["start"])
+        stop = getattr(self.app.audio, "stop_voice", None)
+        if callable(stop):
+            stop()
+        clear = getattr(self.app.audio, "clear_radio", None)
+        if callable(clear):
+            clear()
+        self.radio(self._sd.DAY_BARKS[self.day]["start"])
         self._enter_room("a")
 
     def advance_briefing(self) -> None:
@@ -765,6 +939,7 @@ class DayShiftScene(Scene):
         self.briefing_reveal = 0.0
         self.briefing_hold = 0.0
         self.sfx("ui")
+        self._cue_briefing_line()
 
     def fail_day(self, reason: str) -> None:
         if self.state in ("failed", "done"):
@@ -775,7 +950,7 @@ class DayShiftScene(Scene):
         self.state_t = 0.0
         self.fx.flash = 1.0
         self.fx.flash_color = S.RED
-        self.sfx("explode_big")
+        self.sfx("day_fail", 0.6)
         self.player.alive = False
 
     def finish_day(self, choice: str) -> None:
@@ -786,7 +961,7 @@ class DayShiftScene(Scene):
         self.state = "done"
         self.add_sparks(30)
         self.fx.flash = 0.6
-        self.sfx("ui_big")
+        self.sfx("day_clear", 0.6)
         self.app.complete_day(self)
 
     # -- input ---------------------------------------------------------
@@ -889,12 +1064,15 @@ class DayShiftScene(Scene):
         if not self.can_open_workshop() or self.workshop is not None:
             return False
         self.workshop = workshop_mod.WorkshopPanel(self.app, on_purchase=self._on_workshop_purchase)
-        self.sfx("ui")
+        self.sfx("ui_confirm")
         return True
 
     def close_workshop(self) -> None:
         if self.workshop is not None:
             self.workshop = None
+            stop = getattr(self.app.audio, "stop_preview", None)
+            if callable(stop):
+                stop()
 
     def _on_workshop_purchase(self, track: str, item_id: str) -> None:
         # Oxygen bought during the briefing applies to the current shift at
@@ -921,7 +1099,7 @@ class DayShiftScene(Scene):
         if self.focus is not None:
             if event.key == pygame.K_ESCAPE:
                 self.focus = None
-                self.sfx("ui")
+                self.sfx("ui_back")
             return
         if self.reading is not None:
             if event.key in (pygame.K_e, pygame.K_ESCAPE, pygame.K_SPACE,
@@ -951,14 +1129,17 @@ class DayShiftScene(Scene):
                 self.choice_index = (self.choice_index + 1) % 2
                 self.sfx("ui")
             elif event.key in (pygame.K_e, pygame.K_SPACE, pygame.K_RETURN, pygame.K_KP_ENTER):
-                options = station_story.DAY_CHOICES[self.day]
+                options = self._sd.DAY_CHOICES[self.day]
                 self.finish_day(options[self.choice_index][0])
             return
         if event.key in (pygame.K_ESCAPE, pygame.K_p):
             self.paused = not self.paused
             if self.paused:
                 self.map_open = False
-            self.sfx("ui_big")
+            set_paused = getattr(self.app.audio, "set_paused", None)
+            if callable(set_paused):
+                set_paused(self.paused)
+            self.sfx("pause_in" if self.paused else "pause_out", 0.5)
             return
         if self.paused:
             if event.key == pygame.K_q:
@@ -998,10 +1179,15 @@ class DayShiftScene(Scene):
     # -- radio ---------------------------------------------------------
     def radio(self, text: str, who: str = "sova", duration: float | None = None) -> None:
         if self.radio_line is not None:
+            # A HUD prompt may ask for the same bark every frame while the
+            # player stands next to it; never queue duplicate copies.
+            if self.radio_line == (text, who):
+                return
             self.radio_queue.append((text, who))
             return
         self.radio_line = (text, who)
         self.radio_t = duration or max(2.6, len(text) * 0.06)
+        self._radio_started(text, who)
 
     def _update_radio(self, dt: float) -> None:
         if self.radio_t > 0:
@@ -1012,6 +1198,11 @@ class DayShiftScene(Scene):
                     text, who = self.radio_queue.pop(0)
                     self.radio_line = (text, who)
                     self.radio_t = max(2.6, len(text) * 0.06)
+                    self._radio_started(text, who)
+                else:
+                    clear = getattr(self.app.audio, "clear_radio", None)
+                    if callable(clear):
+                        clear()
 
     def _enter_room(self, room: str | None) -> None:
         if room is None:
@@ -1020,20 +1211,26 @@ class DayShiftScene(Scene):
             self.current_room = room
             return
         if room != self.current_room:
-            self.room_banner = station_story.ROOM_LABELS[self.day].get(room, "")
+            # Pneumatic door slide whenever Soyka crosses into another room.
+            if self.current_room is not None and self.visited:
+                self.sfx("door_slide", 0.34)
+            self.room_banner = self._sd.ROOM_LABELS[self.day].get(room, "")
             self.room_banner_t = 2.2
         self.current_room = room
         if room in self.visited:
             return
         self.visited.add(room)
-        bark_key = station_story.DAY_ROOM_BARKS[self.day].get(room)
-        bark = station_story.DAY_BARKS[self.day].get(bark_key) if bark_key else None
+        bark_key = self._sd.DAY_ROOM_BARKS[self.day].get(room)
+        bark = self._sd.DAY_BARKS[self.day].get(bark_key) if bark_key else None
         if bark:
             self.radio(bark)
-        for kind, x, y in self.plan.enemies.get(room, []):
+        hostiles = self.plan.enemies.get(room, [])
+        for kind, x, y in hostiles:
             enemy = StationEnemy(kind, x, y, self.day)
             self.enemies.append(enemy)
             self.fx.spark(x, y, S.RED if kind == "dust" else S.CYAN, 6, 50, 0.35, 1)
+        if hostiles:
+            self.sfx("enemy_alert", 0.36)
         if self.day == 3 and room in ("b", "c"):
             self.radio(station_story.SHEPHERD_TAUNTS[3].text, "shepherd", 3.2)
 
@@ -1075,21 +1272,42 @@ class DayShiftScene(Scene):
         log.found = True
         self.reading = log
         self.map_open = False
-        self.sfx("ui_big")
+        self.sfx("terminal_open", 0.5)
+        self._log_audio_stage = 0
+        self._log_audio_t = 2.2
+        # Archive lines: only the first and last lines of each log are key
+        # phrases.  With no local recording a short archive blip plays.
+        ids = voice_lines.ARCHIVE_LOG_VOICES.get(self.day)
+        cue = getattr(self.app.audio, "cue_archive_line", None)
+        if ids and callable(cue):
+            first = voice_lines.voice_by_id(ids[0])
+            if first is not None and log.lines:
+                cue(log.lines[0])
         self.fx.floater(log.x, log.y - 14, "ЖУРНАЛ", S.CYAN, 1.2, 1)
+
+    def _update_log_audio(self, dt: float) -> None:
+        if self.reading is None or self._log_audio_stage != 0:
+            return
+        self._log_audio_t -= dt
+        if self._log_audio_t <= 0.0:
+            self._log_audio_stage = 1
+            ids = voice_lines.ARCHIVE_LOG_VOICES.get(self.day)
+            cue = getattr(self.app.audio, "cue_archive_line", None)
+            if ids and callable(cue) and len(self.reading.lines) > 1:
+                cue(self.reading.lines[-1])
 
     def close_log(self) -> None:
         if self.reading is None:
             return
         reaction = self.reading.reaction
         self.reading = None
-        self.sfx("ui")
+        self.sfx("terminal_close", 0.45)
         self.radio(reaction)
 
     def interact(self) -> None:
         if self.state != "play" or self.paused or self.reading is not None:
             return
-        task = self._nearest_task(("kit", "crate", "socket", "console", "core", "panel", "crack", "breach", "airlock"))
+        task = self._nearest_task(("kit", "crate", "socket", "console", "core", "panel", "crack", "breach", "airlock", "trace", "sample"))
         log = self._nearest_log()
         if log is not None and (
             task is None
@@ -1107,9 +1325,9 @@ class DayShiftScene(Scene):
             task.progress = task.need
             self.has_kit = True
             self._award_task(task)
-            self.sfx("pickup")
+            self.sfx("kit_pickup", 0.5)
             self.fx.floater(task.x, task.y - 12, "РЕМКОМПЛЕКТ", S.AMBER, 1.2, 1)
-            self.radio(station_story.KIT_LINES[self.day])
+            self.radio(self._sd.KIT_LINES[self.day])
         elif task.kind == "crate":
             if self.carrying:
                 self.radio("СНАЧАЛА УСТАНОВИ ТОТ ЗАРЯД, ЧТО УЖЕ В РУКАХ.")
@@ -1117,7 +1335,7 @@ class DayShiftScene(Scene):
             task.done = True
             self.carrying = True
             self._award_task(task)
-            self.sfx("pickup")
+            self.sfx("charge_pickup", 0.5)
             self.fx.floater(task.x, task.y - 12, "ЗАРЯД ВЗЯТ", S.RED, 1.0, 1)
             self.radio("ЗАРЯД В РУКАХ. ОРУЖИЕ ЗАБЛОКИРОВАНО.")
         elif task.kind == "socket":
@@ -1128,7 +1346,7 @@ class DayShiftScene(Scene):
             task.filled = True
             self.carrying = False
             self._award_task(task)
-            self.sfx("ui_big")
+            self.sfx("charge_install", 0.55)
             self.fx.explosion(task.x, task.y, S.AMBER, 0.5, 0.12)
             self.radio("ЗАРЯД УСТАНОВЛЕН. ЕЩЁ ЕСТЬ?")
             self._check_ready()
@@ -1142,6 +1360,21 @@ class DayShiftScene(Scene):
                 self.open_choice()
             else:
                 self.radio("СНАЧАЛА ЗАКОНЧИ ОСТАЛЬНЫЕ ЗАДАЧИ.")
+        elif task.kind in ("trace", "sample"):
+            if task.kind == "sample" and self.room_has_live_enemies(task.room):
+                self.radio("В ОТСЕКЕ СЛИШКОМ ШУМНО ДЛЯ СБОРА ОБРАЗЦА.")
+                return
+            task.done = True
+            task.progress = task.need
+            self._award_task(task)
+            self.sfx("kit_pickup" if task.kind == "sample" else "terminal_open", 0.45)
+            if task.kind == "sample":
+                self.fx.floater(task.x, task.y - 12, "ОБРАЗЕЦ СОБРАН", S.CYAN, 1.1, 1)
+                self.radio("ОБРАЗЕЦ СОБРАН. НЕ ОСТАВАЙСЯ ЗДЕСЬ.")
+            else:
+                self.fx.floater(task.x, task.y - 12, "СЛЕД ИЗУЧЕН", S.MAGENTA, 1.1, 1)
+                self.radio("СЛЕД ИЗУЧЕН. ЭТО НЕ НАШЕ. Я ЗАПИСАЛА ФОРМУ.")
+            self._check_ready()
         elif task.kind in ("panel", "crack", "breach", "airlock"):
             if task.kind in ("crack", "breach") and not self.has_kit:
                 self.radio("БЕЗ РЕМКОМПЛЕКТА Я ТОЛЬКО ИСПОРЧУ ПАНЕЛЬ.")
@@ -1164,7 +1397,7 @@ class DayShiftScene(Scene):
             return
         if task is not self.hold_task:
             self.hold_task = task
-            self.sfx("ui")
+            self.sfx("terminal_open", 0.4)
         task.progress = min(task.need, task.progress + dt)
         if random.random() < dt * 8:
             self.fx.spark(task.x, task.y - 4, S.CYAN, 1, 30, 0.25, 1)
@@ -1184,7 +1417,8 @@ class DayShiftScene(Scene):
         task.done = True
         task.progress = task.need
         self._award_task(task)
-        self.sfx("ui_big")
+        self.sfx("ui_big", 0.55)
+        self.sfx("reward", 0.42)
         self.fx.spark(task.x, task.y, S.AMBER, 12, 80, 0.5, 1)
         self.fx.floater(task.x, task.y - 14, "ГОТОВО", S.AMBER, 1.2, 1)
         if task.kind == "panel":
@@ -1221,7 +1455,7 @@ class DayShiftScene(Scene):
         self.state = "choice"
         self.state_t = 0.0
         self.choice_index = 0
-        self.sfx("ui_big")
+        self.sfx("ui_confirm", 0.55)
         self.radio("РЕШЕНИЕ ЗА ТОБОЙ. Я ПРИМУ ЛЮБОЕ.")
 
     # -- update --------------------------------------------------------
@@ -1236,7 +1470,7 @@ class DayShiftScene(Scene):
         if self.paused:
             return
         self.atmo.update(dt, self, self._power_ratio(), self._danger_level())
-        self.bloom = 54 + (6 if self.day == 2 else 14 if self.day == 3 else 0)
+        self.bloom = 54 + (6 if self.theme == 2 else 14 if self.theme == 3 else 0)
         self.bloom += int(16 * self.atmo.danger) + int(26 * self.atmo.flash)
         if self.state == "briefing":
             self._update_briefing(dt)
@@ -1247,6 +1481,7 @@ class DayShiftScene(Scene):
             return
         if self.reading is not None:
             self._update_radio(dt)
+            self._update_log_audio(dt)
             return
         self.keys = self.build_keys()
         self.elapsed += dt
@@ -1258,7 +1493,8 @@ class DayShiftScene(Scene):
                 return
         elif self.oxygen < 35 and not self.low_o2_warned:
             self.low_o2_warned = True
-            self.radio(station_story.DAY_BARKS[self.day]["low_o2"])
+            self.radio(self._sd.DAY_BARKS[self.day]["low_o2"])
+        self._update_audio_state(dt)
 
         if self.focus is not None:
             self.focus.update(dt, self)
@@ -1278,6 +1514,10 @@ class DayShiftScene(Scene):
         self.player.update(dt, self)
         self._update_camera(dt)
         self._enter_room(self._room_at(self.player.pos))
+        for hazard in self.day_hazards:
+            hazard.update(dt, self)
+        for creature in self.large_creatures:
+            creature.update(dt, self)
 
         self._update_hold(dt)
         self._update_radio(dt)
@@ -1307,7 +1547,9 @@ class DayShiftScene(Scene):
         before = int(self.briefing_reveal)
         self.briefing_reveal = min(len(line.text), self.briefing_reveal + dt * 44.0)
         if int(self.briefing_reveal) // 3 != before // 3:
-            self.sfx("type", 0.35)
+            voice_busy = getattr(self.app.audio, "voice_active", None)
+            if not (callable(voice_busy) and voice_busy()):
+                self.sfx("type", 0.3)
         if self.briefing_reveal >= len(line.text):
             self.briefing_hold += dt
             if self.briefing_hold > 3.0 + min(3.0, len(line.text) * 0.035):
@@ -1364,7 +1606,18 @@ class DayShiftScene(Scene):
     def objective(self) -> str:
         kit = next((t for t in self.tasks if t.kind == "kit"), None)
         if kit is not None and not kit.done:
-            return station_story.KIT_OBJECTIVES[self.day]
+            return self._sd.KIT_OBJECTIVES[self.day]
+        if self.day >= 4:
+            pending = [t for t in self.tasks if t is not self.final_task and not t.done]
+            if self.day == 5:
+                samples = [t for t in self.tasks if t.kind == "sample"]
+                done = sum(1 for t in samples if t.done)
+                if done < len(samples):
+                    return f"СОБРАТЬ ОБРАЗЦЫ: {done}/{len(samples)} (КРУПНЫХ ОБХОДИТЬ)"
+            if pending:
+                t = pending[0]
+                return f"{t.label or getattr(self._sd, 'TASK_LABELS', station_story.TASK_LABELS).get(t.kind, 'ЗАДАЧА')}: {sum(1 for x in self.tasks if x.kind == t.kind and x.done)}/{sum(1 for x in self.tasks if x.kind == t.kind)}"
+            return f"ЗАВЕРШИТЬ: {self.final_task.label or getattr(self._sd, 'TASK_LABELS', station_story.TASK_LABELS).get(self.final_task.kind, 'ЦЕЛЬ')}"
         if self.day == 1:
             done, total = self._count("panel")
             if done < total:
@@ -1396,6 +1649,100 @@ class DayShiftScene(Scene):
         return "ЗАПУСТИТЬ ПОСЛЕДНИЙ РЕЗЕРВ В ЯДРЕ"
 
     # -- drawing -------------------------------------------------------
+    def _frame_buffers(self, fw: int, fh: int) -> dict:
+        cache = getattr(self, "_frame_cache", None)
+        if cache is None:
+            cache = self._frame_cache = {}
+        key = (fw, fh)
+        if cache.get("key") != key:
+            cache.clear()
+            cache["key"] = key
+            scan = art.build_scanlines(fw, fh, 2)
+            scan.set_alpha(34)
+            cache["scanlines"] = scan
+        return cache
+
+    def _modal_washes(self, ctx) -> list[int]:
+        """Alpha values of full-frame modal dims matching the active overlay."""
+        alphas: list[int] = []
+        if self.focus is not None and self.state == "play":
+            alphas.append(64 + int(38 * self.focus.intro))
+        else:
+            if self.reading is not None:
+                alphas.append(208)
+            elif self.state == "briefing":
+                alphas.append(168)
+            elif self.state == "choice":
+                alphas.append(190)
+            elif self.state == "failed":
+                alphas.append(200)
+            elif self.paused:
+                alphas.append(180)
+        if self.workshop is not None:
+            alphas.append(188)
+        return alphas
+
+    def draw_frame(self, frame: pygame.Surface, origin: tuple[int, int]) -> None:
+        fw, fh = frame.get_size()
+        ox, oy = origin
+        self._frame_ctx = (fw, fh, ox, oy)
+        self._render_world()
+        buf = self._frame_buffers(fw, fh)
+        F.cover_draw(frame, self.view, buffers=buf, key="world")
+        frame.blit(buf["scanlines"], (0, 0))
+        for alpha in self._modal_washes((fw, fh, ox, oy)):
+            wash = pygame.Surface((fw, fh), pygame.SRCALPHA)
+            wash.fill((*S.VOID, min(255, int(alpha))))
+            frame.blit(wash, (0, 0))
+        self.fx.draw_flash(frame)
+
+    def _prompt_mapper(self):
+        ctx = getattr(self, "_frame_ctx", None)
+        if not ctx:
+            return None
+        fw, fh, ox, oy = ctx
+        if (fw, fh, ox, oy) == (S.WIDTH, S.HEIGHT, 0, 0):
+            return None
+        w, h, off_x, off_y = F.cover_scale((VIEW_W, VIEW_H), (fw, fh))
+        kx = w / VIEW_W
+        ky = h / VIEW_H
+
+        def mapper(vx: float, vy: float) -> tuple[float, float]:
+            return vx * kx - off_x - ox, vy * ky - off_y - oy
+
+        return mapper
+
+    def draw_overlay(self, surf: pygame.Surface) -> None:
+        ctx = getattr(self, "_frame_ctx", None)
+        ox, oy = (ctx[2], ctx[3]) if ctx else (0, 0)
+        cx = int(_clamp(self.camera.x + self.fx.shake.offset[0], 0, WORLD_W - VIEW_W))
+        cy = int(_clamp(self.camera.y + self.fx.shake.offset[1], 0, WORLD_H - VIEW_H))
+        if self.focus is not None and self.state == "play":
+            self.focus.draw(surf, self, shade=False)
+            return
+        self._draw_hud(surf)
+        if self.state == "play" and self.reading is None and not self.paused:
+            self._draw_room_banner(surf)
+        self._draw_prompt(surf, cx, cy, mapper=self._prompt_mapper())
+        if self.reading is not None:
+            self._draw_log(surf, shade=False)
+        elif self.state == "briefing":
+            self._draw_briefing(surf, shade=False)
+        elif self.state == "choice":
+            self._draw_choice(surf, shade=False)
+        elif self.state == "failed":
+            self._draw_failed(surf, shade=False)
+        elif self.paused:
+            self._draw_pause(surf, shade=False)
+        if self.map_open and self.state == "play":
+            station_art.minimap(
+                surf, self.rooms, self.doors, self.player, self.tasks, self.theme,
+                choice_open=self.state == "choice",
+                current_room=self.current_room, visited=self.visited, t=self.t,
+            )
+        if self.workshop is not None:
+            self.workshop.draw(surf, shade=False)
+
     def draw(self, surf: pygame.Surface) -> None:
         cx, cy = self._render_world()
         # Native 640x360 field: the world view is already canvas-sized.
@@ -1421,7 +1768,7 @@ class DayShiftScene(Scene):
             self._draw_pause(surf)
         if self.map_open and self.state == "play":
             station_art.minimap(
-                surf, self.rooms, self.doors, self.player, self.tasks, self.day,
+                surf, self.rooms, self.doors, self.player, self.tasks, self.theme,
                 choice_open=self.state == "choice",
                 current_room=self.current_room, visited=self.visited, t=self.t,
             )
@@ -1431,12 +1778,17 @@ class DayShiftScene(Scene):
 
     # -- atmosphere ----------------------------------------------------
     def _power_ratio(self) -> float:
-        kind = ("panel", "socket", "breach")[self.day - 1]
-        items = [task for task in self.tasks if task.kind == kind]
+        if self.day in (1, 2, 3):
+            kind = ("panel", "socket", "breach")[self.day - 1]
+            items = [task for task in self.tasks if task.kind == kind]
+            if not items:
+                return 1.0
+            done = sum(1 for task in items if task.done or (task.kind == "socket" and task.filled))
+            return done / len(items)
+        items = [task for task in self.tasks if task is not self.final_task]
         if not items:
             return 1.0
-        done = sum(1 for task in items if task.done or (task.kind == "socket" and task.filled))
-        return done / len(items)
+        return sum(1 for task in items if task.done) / len(items)
 
     def _danger_level(self) -> float:
         o2 = max(0.0, (38.0 - self.oxygen) / 38.0)
@@ -1460,11 +1812,11 @@ class DayShiftScene(Scene):
                 lights.append((x, inner.y + WALL + 13, station_fx.LAMP_RADIUS, accent, 24))
                 lights.append((x, inner.y + 153, 76, accent, 9))
         for window in self._windows():
-            color = S.CYAN if self.day == 1 else S.AMBER if self.day == 2 else S.RED
-            strength = 9 + int(18 * self.atmo.flash) + (4 if self.day == 3 else 0)
+            color = S.CYAN if self.theme == 1 else S.AMBER if self.theme == 2 else S.RED
+            strength = 9 + int(18 * self.atmo.flash) + (4 if self.theme == 3 else 0)
             lights.append((window.centerx, window.centery, 86, color, strength))
         # warm/cool threshold lights spilling through each doorway
-        door_col = S.CYAN if self.day == 1 else S.AMBER if self.day == 2 else S.RED
+        door_col = S.CYAN if self.theme == 1 else S.AMBER if self.theme == 2 else S.RED
         for _a, _b, door in self.doors:
             lights.append((door.centerx, door.centery, 58, door_col, 7))
         for task in self.tasks:
@@ -1501,9 +1853,13 @@ class DayShiftScene(Scene):
         self.view.blit(self.map, (0, 0), (cx, cy, VIEW_W, VIEW_H))
 
         items: list = []
-        items.extend(t for t in self.tasks if t.kind in ("panel", "socket", "crack", "breach", "console", "airlock", "core") or not t.done)
+        items.extend(t for t in self.tasks if t.kind in (
+            "panel", "socket", "crack", "breach", "console", "airlock", "core",
+            "trace", "sample") or not t.done)
         items.extend(self.logs)
         items.extend(self.enemies)
+        items.extend(self.day_hazards)
+        items.extend(self.large_creatures)
         items.extend(s for s in self.shards if s.alive)
         self.player.carrying = self.carrying
         items.append(self.player)
@@ -1522,7 +1878,7 @@ class DayShiftScene(Scene):
         return cx, cy
 
     def _draw_hud(self, surf: pygame.Surface) -> None:
-        accent = S.CYAN if self.day == 1 else S.AMBER if self.day == 2 else S.RED
+        accent = S.CYAN if self.theme == 1 else S.AMBER if self.theme == 2 else S.RED
         # top command strip
         strip = pygame.Surface((S.WIDTH, 33), pygame.SRCALPHA)
         strip.fill((*S.VOID, 200))
@@ -1595,7 +1951,7 @@ class DayShiftScene(Scene):
         for i in range(1, 4):
             surf.fill(S.INK, (132 + i * 8, row1 + 1, 1, 4))
         # current room chip
-        room = station_story.ROOM_SHORT[self.day].get(self.current_room, "")
+        room = self._sd.ROOM_SHORT[self.day].get(self.current_room, "")
         rw = font.text_width(room, 1) + 10
         chip = pygame.Rect(170, row1 - 2, rw, 11)
         pygame.draw.rect(surf, S.CYAN_DARK, chip)
@@ -1606,6 +1962,8 @@ class DayShiftScene(Scene):
             text, col = "ЗАРЯД В РУКАХ", S.HUD_RED
         elif not self.has_kit and self.day in (1, 3):
             text, col = "НУЖЕН РЕМКОМПЛЕКТ", S.AMBER
+        elif self.day >= 4:
+            text, col = f"ДЕНЬ {self.day - 3}/3", S.HUD_RED if self.theme == 3 else S.CYAN
         else:
             text, col = f"ДЕНЬ {self.day}/3", S.HUD_RED if self.day == 3 else S.CYAN
         font.draw(surf, text, S.WIDTH - 6, row1, col, 1, "right", shadow=S.INK)
@@ -1642,7 +2000,7 @@ class DayShiftScene(Scene):
         left = self.room_banner_t
         if left < 0.35 and int(self.t * 18) % 2 == 0:
             return
-        accent = S.CYAN if self.day == 1 else S.AMBER if self.day == 2 else S.RED
+        accent = S.CYAN if self.theme == 1 else S.AMBER if self.theme == 2 else S.RED
         slide = int(max(0.0, (left - 1.9)) * 22)
         w = font.text_width(self.room_banner, 1) + 22
         x = 6 + slide
@@ -1651,13 +2009,14 @@ class DayShiftScene(Scene):
         pygame.draw.rect(surf, accent, (x + 4, y + 4, 2, 7))
         font.draw(surf, self.room_banner, x + 11, y + 4, S.WHITE, 1, shadow=S.INK)
 
-    def _draw_prompt(self, surf: pygame.Surface, cx: int, cy: int) -> None:
+    def _draw_prompt(self, surf: pygame.Surface, cx: int, cy: int, mapper=None) -> None:
         if self.state != "play" or self.reading is not None:
             return
         task = self._nearest_task(("kit", "crate", "socket", "panel", "crack", "breach", "console", "airlock", "core"))
         log = self._nearest_log()
         def to_canvas(pos) -> tuple[float, float]:
-            return (pos.x - cx) * VIEW_SCALE_X, (pos.y - cy) * VIEW_SCALE_Y
+            vx, vy = (pos.x - cx) * VIEW_SCALE_X, (pos.y - cy) * VIEW_SCALE_Y
+            return mapper(vx, vy) if mapper is not None else (vx, vy)
 
         if log is not None and (
             task is None
@@ -1693,13 +2052,14 @@ class DayShiftScene(Scene):
         px, py = to_canvas(task.pos)
         station_art.draw_prompt(surf, px, py, text, self.t)
 
-    def _draw_log(self, surf: pygame.Surface) -> None:
+    def _draw_log(self, surf: pygame.Surface, shade: bool = True) -> None:
         log = self.reading
         if log is None:
             return
-        dim = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
-        dim.fill((*S.VOID, 208))
-        surf.blit(dim, (0, 0))
+        if shade:
+            dim = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
+            dim.fill((*S.VOID, 208))
+            surf.blit(dim, (0, 0))
         box = pygame.Rect(24, 30, S.WIDTH - 48, S.HEIGHT - 60)
         panel = pygame.Surface(box.size, pygame.SRCALPHA)
         panel.fill((*S.DEEP, 236))
@@ -1717,10 +2077,11 @@ class DayShiftScene(Scene):
         font.draw_wrapped(surf, log.reaction, box.x + 12, box.bottom - 38, S.CYAN, box.width - 24, 1, 3, S.INK)
         font.draw(surf, "E — ЗАКРЫТЬ", box.centerx, box.bottom - 12, S.HUD_MUTED, 1, "center")
 
-    def _draw_briefing(self, surf: pygame.Surface) -> None:
-        dim = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
-        dim.fill((*S.VOID, 168))
-        surf.blit(dim, (0, 0))
+    def _draw_briefing(self, surf: pygame.Surface, shade: bool = True) -> None:
+        if shade:
+            dim = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
+            dim.fill((*S.VOID, 168))
+            surf.blit(dim, (0, 0))
         top_h = 26
         line = None
         if self.briefing_lines:
@@ -1736,17 +2097,18 @@ class DayShiftScene(Scene):
                 bottom_h=bot_h, hint="ПРОБЕЛ — ДАЛЬШЕ   ESC — ПРОПУСТИТЬ   B — МАСТЕРСКАЯ",
             )
 
-    def _draw_choice(self, surf: pygame.Surface) -> None:
-        dim = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
-        dim.fill((*S.VOID, 190))
-        surf.blit(dim, (0, 0))
+    def _draw_choice(self, surf: pygame.Surface, shade: bool = True) -> None:
+        if shade:
+            dim = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
+            dim.fill((*S.VOID, 190))
+            surf.blit(dim, (0, 0))
         box = pygame.Rect(48, 98, S.WIDTH - 96, 136)
         panel = pygame.Surface(box.size, pygame.SRCALPHA)
         panel.fill((*S.DEEP, 230))
         surf.blit(panel, box.topleft)
         pygame.draw.rect(surf, S.AMBER, box, 1)
-        font.draw(surf, station_story.CHOICE_PROMPTS[self.day], box.centerx, box.y + 10, S.AMBER, 1, "center", shadow=S.INK)
-        options = station_story.DAY_CHOICES[self.day]
+        font.draw(surf, self._sd.CHOICE_PROMPTS[self.day], box.centerx, box.y + 10, S.AMBER, 1, "center", shadow=S.INK)
+        options = self._sd.DAY_CHOICES[self.day]
         for i, (_key, label) in enumerate(options):
             y = box.y + 34 + i * 20
             color = S.WHITE if i == self.choice_index else S.STEEL_MID
@@ -1758,10 +2120,11 @@ class DayShiftScene(Scene):
         font.draw(surf, "СТРЕЛКИ — ВЫБОР   E — ПОДТВЕРДИТЬ   B — МАСТЕРСКАЯ",
                   box.centerx, box.bottom - 14, S.HUD_MUTED, 1, "center")
 
-    def _draw_failed(self, surf: pygame.Surface) -> None:
-        dim = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
-        dim.fill((*S.VOID, 200))
-        surf.blit(dim, (0, 0))
+    def _draw_failed(self, surf: pygame.Surface, shade: bool = True) -> None:
+        if shade:
+            dim = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
+            dim.fill((*S.VOID, 200))
+            surf.blit(dim, (0, 0))
         font.draw(surf, "СМЕНА ПРОВАЛЕНА", S.WIDTH // 2, 112, S.HUD_RED, 2, "center", shadow=S.INK)
         font.draw(surf, self.fail_reason, S.WIDTH // 2, 142, S.STEEL, 1, "center")
         font.draw(surf, f"ИСКРЫ ЗА СМЕНУ: {self.sparks} — НЕ ЗАЧТЕНЫ",
@@ -1770,10 +2133,11 @@ class DayShiftScene(Scene):
         font.draw(surf, "ESC — В МЕНЮ", S.WIDTH // 2, 206, S.HUD_MUTED, 1, "center")
         font.draw(surf, "B — МАСТЕРСКАЯ", S.WIDTH // 2, 222, S.CYAN, 1, "center")
 
-    def _draw_pause(self, surf: pygame.Surface) -> None:
-        dim = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
-        dim.fill((*S.VOID, 180))
-        surf.blit(dim, (0, 0))
+    def _draw_pause(self, surf: pygame.Surface, shade: bool = True) -> None:
+        if shade:
+            dim = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
+            dim.fill((*S.VOID, 180))
+            surf.blit(dim, (0, 0))
         font.draw(surf, "ПАУЗА", S.WIDTH // 2, 124, S.AMBER, 2, "center", shadow=S.INK)
         font.draw(surf, "ESC — ПРОДОЛЖИТЬ", S.WIDTH // 2, 162, S.WHITE, 1, "center")
         font.draw(surf, "Q — В МЕНЮ", S.WIDTH // 2, 178, S.HUD_MUTED, 1, "center")

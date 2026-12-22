@@ -91,7 +91,7 @@ def test_watch_completion_builds_summary_and_never_serializes_it(app) -> None:
     with open(save_path, "r", encoding="utf-8") as fh:
         raw = json.load(fh)
     assert "last_watch_summary" not in raw
-    assert save_mod.load(save_path)["version"] == 4
+    assert save_mod.load(save_path)["version"] == 5
     assert "last_watch_summary" not in save_mod.DEFAULTS
 
     # Continue does not bank the sparks a second time.
@@ -249,6 +249,8 @@ def test_weapon_subscreen_navigation_activation_and_unowned(app) -> None:
     # Arrow navigation wraps around and Enter on an unowned row changes nothing.
     _key(scene, pygame.K_DOWN)
     assert scene.weapon_index == 3
+    _key(scene, pygame.K_DOWN)
+    assert scene.weapon_index == 4
     _key(scene, pygame.K_DOWN)
     assert scene.weapon_index == 0
     _key(scene, pygame.K_2)

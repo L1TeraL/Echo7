@@ -92,9 +92,9 @@ def test_camera_world_screen_roundtrip_and_view_rect_inside_arena() -> None:
         assert cam.screen_to_world_bounds() == rect
 
 
-def test_camera_follows_weighted_midpoint_with_lead_and_clamps_zoom() -> None:
+def test_camera_follows_ship_with_lead_in_fight_and_weighted_midpoint_in_transition() -> None:
     cam = A.ArenaCamera(center=A.ARENA_ANCHOR, zoom=A.ARENA_ZOOM_BASE)
-    cam.snap(center=(640, 360), zoom=A.ARENA_ZOOM_BASE)
+    cam.snap(center=(640, 360), zoom=A.ARENA_ZOOM_BASE, bounds=A.ARENA_BOUNDS)
     player = pygame.Vector2(640, 570)
     vel = pygame.Vector2(1000.0, -1000.0)
     boss = pygame.Vector2(640, 360)
@@ -104,16 +104,25 @@ def test_camera_follows_weighted_midpoint_with_lead_and_clamps_zoom() -> None:
     for _ in range(300):
         cam.update(1 / 60, player, vel, boss, A.ARENA_BOUNDS, mode="fight")
     assert A.ARENA_ZOOM_MIN <= cam.zoom <= A.ARENA_ZOOM_BASE
-    expected = (
+    expected = player + vel.normalize() * S.ARENA_LEAD_MAX
+    # Boss-fight mode tracks the ship itself with a capped velocity lead,
+    # instead of staying tethered to a midpoint with the boss.
+    assert cam.center.x == pytest.approx(expected.x, abs=12.0)
+    assert cam.center.y == pytest.approx(expected.y, abs=12.0)
+    assert (cam.center - boss).length() > 50.0
+
+    # Transition/dying compositions still frame the boss and the ship together.
+    tcam = A.ArenaCamera(center=(640, 360), zoom=A.ARENA_ZOOM_BASE)
+    tcam.snap(center=(640, 360), zoom=A.ARENA_ZOOM_BASE, bounds=A.ARENA_BOUNDS)
+    for _ in range(300):
+        tcam.update(1 / 60, player, vel, boss, A.ARENA_BOUNDS, mode="transition")
+    weighted = (
         boss * S.ARENA_CENTER_WEIGHT_BOSS
         + player * S.ARENA_CENTER_WEIGHT_PLAYER
         + vel.normalize() * S.ARENA_LEAD_MAX
     )
-    # The camera has converged near the weighted midpoint + capped lead, and is
-    # not simply pinned to the boss anchor.
-    assert cam.center.x == pytest.approx(expected.x, abs=12.0)
-    assert cam.center.y == pytest.approx(expected.y, abs=12.0)
-    assert (cam.center - boss).length() > 50.0
+    assert tcam.center.x == pytest.approx(weighted.x, abs=12.0)
+    assert tcam.center.y == pytest.approx(weighted.y, abs=12.0)
 
 
 def test_camera_zoom_is_smooth_and_clamped_in_every_mode() -> None:
@@ -128,7 +137,7 @@ def test_camera_zoom_is_smooth_and_clamped_in_every_mode() -> None:
         assert A.ARENA_ZOOM_MIN <= cam.zoom <= A.ARENA_ZOOM_BASE
         prev = cam.zoom
 
-    far = pygame.Vector2(38, 38)
+    far = pygame.Vector2(180, 180)
     for _ in range(240):
         cam.update(1 / 60, far, pygame.Vector2(), boss, A.ARENA_BOUNDS, "fight")
         assert A.ARENA_ZOOM_MIN - 1e-9 <= cam.zoom <= A.ARENA_ZOOM_BASE + 1e-9
@@ -151,26 +160,33 @@ def test_camera_zoom_is_smooth_and_clamped_in_every_mode() -> None:
     assert cam.zoom == pytest.approx(A.ARENA_ZOOM_MAX, abs=0.01)
 
 
-def test_camera_keeps_view_inside_bounds_and_actors_framed_at_grid_positions() -> None:
+def test_camera_keeps_view_inside_bounds_and_ship_hud_safe_at_grid_positions() -> None:
     cam = A.ArenaCamera(center=A.ARENA_ANCHOR, zoom=A.ARENA_ZOOM_BASE)
-    positions = [
-        (38, 38), (640, 38), (1242, 38),
-        (38, 360), (1242, 360),
-        (38, 682), (640, 682), (1242, 682),
-    ]
+    cam.snap(center=A.ARENA_ANCHOR, zoom=A.ARENA_ZOOM_BASE, bounds=A.ARENA_BOUNDS)
+    # Corners of the most restrictive (minimum-zoom) HUD-safe movement box are
+    # reachable at every fight zoom.
+    pb = cam.player_bounds(A.ARENA_ZOOM_MIN)
+    xs = (pb.left, 640, 960, 1280, pb.right)
+    ys = (pb.top, 360, 540, 720, pb.bottom)
+    positions = [(px, py) for px in xs for py in ys]
     for px, py in positions:
-        for _ in range(180):
+        for _ in range(240):
             cam.update(1 / 60, (px, py), pygame.Vector2(), A.ARENA_ANCHOR,
                        A.ARENA_BOUNDS, "fight")
         rect = cam.view_rect()
         assert A.ARENA_BOUNDS.contains(rect)
         assert A.ARENA_ZOOM_MIN <= cam.zoom <= A.ARENA_ZOOM_BASE
         p_screen = cam.world_to_screen((px, py))
-        b_screen = cam.world_to_screen(A.ARENA_ANCHOR)
-        assert -1 <= p_screen.x <= S.WIDTH + 1
-        assert -1 <= p_screen.y <= S.HEIGHT + 1
-        assert -1 <= b_screen.x <= S.WIDTH + 1
-        assert -1 <= b_screen.y <= S.HEIGHT + 1
+        hull = pygame.Rect(
+            p_screen.x - A.PLAYER_SHIP_HALF * cam.zoom,
+            p_screen.y - A.PLAYER_SHIP_HALF * cam.zoom,
+            A.PLAYER_SHIP_HALF * 2 * cam.zoom,
+            A.PLAYER_SHIP_HALF * 2 * cam.zoom,
+        )
+        assert hull.left >= A.HUD_SAFE_SIDE - 1.5, (px, py, hull, cam.zoom)
+        assert hull.right <= S.WIDTH - A.HUD_SAFE_SIDE + 1.5, (px, py, hull, cam.zoom)
+        assert hull.top >= A.HUD_SAFE_TOP - 1.5, (px, py, hull, cam.zoom)
+        assert hull.bottom <= S.HEIGHT - A.HUD_SAFE_BOTTOM + 1.5, (px, py, hull, cam.zoom)
 
 
 def test_camera_update_is_dt_independent() -> None:
@@ -399,10 +415,9 @@ def test_player_arena_flight_clamps_all_directions_and_dash_fallback(app) -> Non
     assert player.vel.length() <= S.PLAYER_SPEED + 1
     for _ in range(240):
         player.update(1 / 60, {**keys, "left": True, "down": True}, scene, pygame.Vector2(0, -1))
-    b = A.ARENA_BOUNDS
-    m = A.PLAYER_ARENA_MARGIN
-    assert player.pos.x == pytest.approx(b.left + m)
-    assert player.pos.y == pytest.approx(b.bottom - m)
+    b = scene.arena_camera.player_bounds()
+    assert player.pos.x == pytest.approx(b.left, abs=0.01)
+    assert player.pos.y == pytest.approx(b.bottom, abs=0.01)
     # Focus slows movement.
     player.pos.update(640, 500)
     player.vel.update(0, 0)
@@ -1036,7 +1051,134 @@ def test_arena_states_render_without_errors_across_camera_positions(app) -> None
 
 
 def test_save_version_and_defaults_unchanged() -> None:
-    assert save_mod.SAVE_VERSION == 4
+    assert save_mod.SAVE_VERSION == 5
     for new_key in ("arena", "arena_active", "boss_kind", "last_watch_summary"):
         assert new_key not in save_mod.DEFAULTS
     assert "herder" not in story.BOSS_OUTROS
+
+
+# ---------------------------------------------------------------------------
+# Boss-fight camera: ship following, soft edge stop, HUD-safe borders, aim
+# ---------------------------------------------------------------------------
+
+def test_fight_camera_follows_ship_across_interior_of_map(app) -> None:
+    scene = _enter(app, "harvester")
+    cam = scene.camera
+    boss = pygame.Vector2(scene.boss.pos)
+    for target in (
+        pygame.Vector2(720, 320), pygame.Vector2(960, 420),
+        pygame.Vector2(1280, 330), pygame.Vector2(760, 760),
+        pygame.Vector2(1180, 780), pygame.Vector2(960, 560),
+    ):
+        for _ in range(150):
+            cam.update(1 / 60, target, pygame.Vector2(), boss,
+                       A.ARENA_BOUNDS, "fight")
+        screen = cam.world_to_screen(target)
+        # The boss sits far away at the anchor, yet the camera keeps the ship
+        # close to the middle of the HUD-safe screen area instead of pinning
+        # the view to a boss/player midpoint.
+        assert 120 <= screen.x <= S.WIDTH - 120, (target, screen, cam.center)
+        assert 70 <= screen.y <= S.HEIGHT - 70, (target, screen, cam.center)
+        assert abs(screen.x - S.WIDTH * 0.5) <= 95
+        assert abs(screen.y - S.HEIGHT * 0.5) <= 95
+        assert A.ARENA_BOUNDS.contains(cam.view_rect())
+
+
+def test_fight_camera_decelerates_smoothly_and_stops_at_map_bounds() -> None:
+    cam = A.ArenaCamera(center=A.ARENA_ANCHOR, zoom=A.ARENA_ZOOM_BASE)
+    cam.snap(center=A.ARENA_ANCHOR, zoom=A.ARENA_ZOOM_BASE, bounds=A.ARENA_BOUNDS)
+    boss = pygame.Vector2(A.ARENA_ANCHOR)
+    corner = cam.player_bounds(A.ARENA_ZOOM_MIN).bottomright
+    target = pygame.Vector2(corner)
+    steps: list[float] = []
+    prev = cam.center.copy()
+    for _ in range(260):
+        cam.update(1 / 60, target, pygame.Vector2(), boss,
+                   A.ARENA_BOUNDS, "fight")
+        steps.append((cam.center - prev).length())
+        prev = cam.center.copy()
+        # The zoomed viewport never reveals anything outside the arena map.
+        assert A.ARENA_BOUNDS.contains(cam.view_rect())
+        # The smoothed centre never overshoots the clamped boundary target.
+        bound = cam._clamp_point(cam.center, cam.zoom)
+        assert cam.center.x == pytest.approx(bound.x, abs=1e-6)
+        assert cam.center.y == pytest.approx(bound.y, abs=1e-6)
+    # Exponential smoothing toward a pre-clamped target: each step is smaller
+    # and the camera creeps to a stop on the wall instead of stopping hard.
+    early = max(steps[:20])
+    mid = max(steps[60:100])
+    late = max(steps[-20:])
+    assert late < mid < early
+    assert steps[-1] < 0.01
+    assert cam.view_rect().right == A.ARENA_BOUNDS.right
+    assert cam.view_rect().bottom == A.ARENA_BOUNDS.bottom
+
+
+def test_ship_stays_hud_safe_at_all_borders_with_camera_following(app) -> None:
+    scene = _enter(app, "harvester")
+    player = scene.player
+    cam = scene.camera
+    boss = pygame.Vector2(scene.boss.pos)
+    cam.snap(center=A.ARENA_ANCHOR, zoom=A.ARENA_ZOOM_BASE,
+             bounds=A.ARENA_BOUNDS)
+    keys = {"left": False, "right": False, "up": False, "down": False,
+            "fire": False, "focus": False, "dash": False}
+    for direction in ("left", "right", "up", "down"):
+        player.pos.update(*A.ARENA_ANCHOR)
+        player.vel.update(0, 0)
+        player.dash_t = 0.0
+        dir_keys = {**keys, direction: True}
+        prev = cam.center.copy()
+        for _ in range(900):
+            player.update(1 / 60, dir_keys, scene, pygame.Vector2(0, -1))
+            cam.update(1 / 60, player.pos, player.vel, boss,
+                       A.ARENA_BOUNDS, "fight")
+            prev = cam.center.copy()
+        # Camera stopped at the wall and the map still fills the viewport.
+        assert (cam.center - prev).length() < 0.1
+        rect = cam.view_rect()
+        assert A.ARENA_BOUNDS.contains(rect)
+        if direction == "left":
+            assert rect.left == A.ARENA_BOUNDS.left
+        elif direction == "right":
+            assert rect.right == A.ARENA_BOUNDS.right
+        elif direction == "up":
+            assert rect.top == A.ARENA_BOUNDS.top
+        else:
+            assert rect.bottom == A.ARENA_BOUNDS.bottom
+        # Hull (not just its centre point) stays clear of every HUD band.
+        screen = cam.world_to_screen(player.pos)
+        half = A.PLAYER_SHIP_HALF * cam.zoom
+        assert screen.x - half >= A.HUD_SAFE_SIDE - 1.5, (direction, screen, cam.zoom)
+        assert screen.x + half <= S.WIDTH - A.HUD_SAFE_SIDE + 1.5, (direction, screen, cam.zoom)
+        assert screen.y - half >= A.HUD_SAFE_TOP - 1.5, (direction, screen, cam.zoom)
+        assert screen.y + half <= S.HEIGHT - A.HUD_SAFE_BOTTOM + 1.5, (direction, screen, cam.zoom)
+
+
+def test_aim_and_shooting_use_moving_camera_coordinates(app, monkeypatch) -> None:
+    scene = _enter(app, "harvester")
+    scene.boss.attack_t = 999.0
+    player = scene.player
+    cam = scene.camera
+    for target in (pygame.Vector2(760, 320), pygame.Vector2(1150, 760)):
+        for _ in range(40):
+            cam.update(1 / 60, target, pygame.Vector2(), scene.boss.pos,
+                       A.ARENA_BOUNDS, "fight")
+        player.pos.update(target)
+        cursor_world = pygame.Vector2(target.x + 80, target.y - 30)
+        screen = cam.world_to_screen(cursor_world)
+        monkeypatch.setattr(app, "mouse_canvas", lambda clamp=False, s=screen: (s.x, s.y))
+        aim = scene.aim_target()
+        assert aim is not None
+        assert aim.x == pytest.approx(cursor_world.x, abs=1.0)
+        assert aim.y == pytest.approx(cursor_world.y, abs=1.0)
+        # Shooting direction matches the world-space aim, independent of the
+        # screen-space offset caused by the moving camera.
+        vec = scene.aim_vector()
+        expected = (cursor_world - player.pos).normalize()
+        assert vec.dot(expected) == pytest.approx(1.0, abs=1e-3)
+        player.aim = vec.copy()
+        scene.bullets.clear()
+        player.fire(scene)
+        shot = scene.bullets[-1]
+        assert shot.vel.normalize().dot(expected) == pytest.approx(1.0, abs=1e-3)

@@ -377,7 +377,7 @@ def test_permanent_triple_upgrade_removed_from_catalog_shop_ui_and_saves(app, tm
             panel.update(1 / 60)
             panel.draw(app.canvas)
             assert panel.preview.item_id != "triple_beam"
-    assert all("11" in workshop.TRIPLE_TEXT[w] for w in progression.WEAPON_ORDER)
+    assert all("11" in workshop.TRIPLE_TEXT[w] for w in progression.WEAPON_ORDER if w != "beam")
     assert "Пять лучей" in workshop.TRIPLE_TEXT["fan"]
 
     # Older saves carrying the removed key load cleanly and drop it.
@@ -412,14 +412,14 @@ def test_workshop_preview_is_separate_and_switches_with_selection(app, monkeypat
     assert isinstance(panel.preview, WorkshopPreview)
     assert workshop.PREVIEW_RECT.width > 100 and workshop.PREVIEW_RECT.height > 100
     assert panel.preview.sandbox is not None
-    for tab in range(3):
+    for tab in range(len(workshop.TAB_KEYS)):
         panel.tab = tab
         for row in range(len(panel.row_ids())):
             panel.row_index = row
             for _ in range(20):
                 panel.update(1 / 60)
                 panel.draw(app.canvas)
-            if tab == 0:
+            if tab == 0 and panel.current_id() != "beam":
                 assert panel.preview.sandbox is not None
     assert app.progress == before
     assert app.scene is scene_before
@@ -530,12 +530,12 @@ def test_expanded_arena_player_movement_collisions_camera_and_bullet_range(app) 
     scene = _enter(app, "harvester")
     player = scene.player
     bounds = A.ARENA_BOUNDS
-    margin = A.PLAYER_ARENA_MARGIN
+    move_bounds = scene.arena_camera.player_bounds()
     for direction, axis, expected in (
-        ("left", 0, bounds.left + margin),
-        ("right", 0, bounds.right - margin),
-        ("up", 1, bounds.top + margin),
-        ("down", 1, bounds.bottom - margin),
+        ("left", 0, move_bounds.left),
+        ("right", 0, move_bounds.right),
+        ("up", 1, move_bounds.top),
+        ("down", 1, move_bounds.bottom),
     ):
         player.pos.update(*A.ARENA_ANCHOR)
         player.vel.update(0, 0)
@@ -545,10 +545,17 @@ def test_expanded_arena_player_movement_collisions_camera_and_bullet_range(app) 
             player.update(1 / 30, keys, scene, pygame.Vector2(0, -1))
         assert player.pos[axis] == pytest.approx(expected, abs=0.01)
         assert A.ARENA_BOUNDS.collidepoint(player.pos)
+        # The movement clamp is only the minimal HUD-safe inset: the hull
+        # (not just the centre) stays clear of the HUD bands at the wall.
+        assert move_bounds.left >= bounds.left + A.PLAYER_SHIP_HALF
+        assert move_bounds.top >= bounds.top + A.PLAYER_SHIP_HALF
     # The player can use the full expanded space, including outside the boss zone.
-    assert bounds.right - margin > 1500.0
-    assert bounds.bottom - margin > 900.0
-    assert not A.SHEPHERD_BOUNDS.collidepoint(bounds.right - margin, bounds.bottom - margin)
+    assert move_bounds.right > 1500.0
+    assert move_bounds.bottom > 900.0
+    assert not A.SHEPHERD_BOUNDS.collidepoint(move_bounds.right, move_bounds.bottom)
+    # ...and the interior of the arena is not restricted at all.
+    assert move_bounds.left < 200 and move_bounds.top < 260
+    assert move_bounds.right > 1700 and move_bounds.bottom > 850
     # The player may also fly into the boss area to line up shots through the shield.
     player.pos.update(*A.SHEPHERD_BOUNDS.center)
     player.update(1 / 60, _keys(), scene, pygame.Vector2(0, -1))
@@ -556,15 +563,17 @@ def test_expanded_arena_player_movement_collisions_camera_and_bullet_range(app) 
 
     # Camera keeps the player framed and its view inside the expanded arena.
     cam = A.ArenaCamera(center=A.ARENA_ANCHOR, zoom=A.ARENA_ZOOM_BASE)
+    cam.snap(center=A.ARENA_ANCHOR, zoom=A.ARENA_ZOOM_BASE, bounds=A.ARENA_BOUNDS)
     boss = pygame.Vector2(A.ARENA_ANCHOR)
+    playable = cam.player_bounds(A.ARENA_ZOOM_MIN)
     for pos in (
-        (bounds.left + 14, bounds.top + 14),
-        (bounds.right - 14, bounds.top + 14),
-        (bounds.left + 14, bounds.bottom - 14),
-        (bounds.right - 14, bounds.bottom - 14),
+        (playable.left, playable.top),
+        (playable.right, playable.top),
+        (playable.left, playable.bottom),
+        (playable.right, playable.bottom),
         A.PLAYER_SPAWN,
-        (bounds.centerx, bounds.top + 14),
-        (bounds.left + 14, A.PLAYER_SPAWN[1]),
+        (playable.centerx, playable.top),
+        (playable.left, A.PLAYER_SPAWN[1]),
     ):
         for _ in range(240):
             cam.update(1 / 60, pos, pygame.Vector2(), boss, A.ARENA_BOUNDS, "fight")
@@ -574,6 +583,10 @@ def test_expanded_arena_player_movement_collisions_camera_and_bullet_range(app) 
         screen = cam.world_to_screen(pos)
         assert 0.0 <= screen.x <= S.WIDTH
         assert 0.0 <= screen.y <= S.HEIGHT
+        assert screen.x >= A.HUD_SAFE_SIDE + A.PLAYER_SHIP_HALF * cam.zoom - 1.5
+        assert screen.x <= S.WIDTH - A.HUD_SAFE_SIDE - A.PLAYER_SHIP_HALF * cam.zoom + 1.5
+        assert screen.y >= A.HUD_SAFE_TOP + A.PLAYER_SHIP_HALF * cam.zoom - 1.5
+        assert screen.y <= S.HEIGHT - A.HUD_SAFE_BOTTOM - A.PLAYER_SHIP_HALF * cam.zoom + 1.5
 
     # Shots reach across the bigger arena instead of dying at old screen edges.
     probe = Bullet(1500, 900, 200, 0)
@@ -824,7 +837,7 @@ def test_weapon_unlock_schedule_follows_first_chapter_plan() -> None:
 
 def test_catalog_cost_requires_choices_and_has_no_permanent_triple() -> None:
     assert "triple_beam" not in progression.UPGRADES["ship"]
-    assert progression.TOTAL_WEAPON_COST == 340
+    assert progression.TOTAL_WEAPON_COST == 520
     assert progression.TOTAL_SHIP_COST == 1260
     assert progression.TOTAL_CATALOG_COST > 1800
     p = copy.deepcopy(save_mod.DEFAULTS)

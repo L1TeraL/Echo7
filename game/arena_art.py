@@ -223,17 +223,72 @@ def draw_arena_background(surf: pygame.Surface, camera, t: float,
         pass
 
 
+_FRAME_BACKDROP_CACHE: dict = {}
+
+
+def draw_arena_background_ext(surf: pygame.Surface, camera, t: float, seed: int,
+                              fw: int, fh: int, ox: int = 0, oy: int = 0) -> None:
+    """Full-bleed arena deep-space background for the extended frame.
+
+    The static gradient/nebula base is cover-scaled once (cached) so it
+    stays continuous, while the parallax star layers and distant dressing
+    are drawn directly in frame coordinates.
+    """
+    from . import environment, frame as frame_mod
+
+    base = build_arena_backdrop(seed)
+    frame_mod.cover_fill(surf, base, cache=_FRAME_BACKDROP_CACHE,
+                         key=(int(seed), int(fw), int(fh)))
+    center = getattr(camera, "center", None)
+    if center is None:
+        cx, cy = A.ARENA_ANCHOR
+    else:
+        cx, cy = center[0], center[1]
+    dx = cx - A.ARENA_ANCHOR[0]
+    dy = cy - A.ARENA_ANCHOR[1]
+    kx = fw / S.WIDTH
+    ky = fh / S.HEIGHT
+    layers = build_star_layers(seed)
+    for idx, (factor, stars) in enumerate(layers):
+        drift_x = t * (1.2 + idx * 1.4)
+        drift_y = t * (0.4 + idx * 0.28)
+        shift_x = (-dx * factor - drift_x) * kx
+        shift_y = (-dy * factor - drift_y) * ky
+        for star in stars:
+            sx = (star[0] * kx + shift_x) % fw
+            sy = (star[1] * ky + shift_y) % fh
+            col = _star_render_color(star, t)
+            ix, iy = int(sx), int(sy)
+            if star[2] >= 2:
+                surf.fill(col, (ix, iy, 2, 2))
+            else:
+                surf.set_at((ix, iy), col)
+            glint = star[5]
+            if glint and 0 < ix < fw - glint and 0 < iy < fh - glint:
+                ray = _mix(col, P.STEEL[3], 0.45)
+                for d in range(1, glint + 1):
+                    surf.set_at((ix - d, iy), ray)
+                    surf.set_at((ix + d, iy), ray)
+                    surf.set_at((ix, iy - d), ray)
+                    surf.set_at((ix, iy + d), ray)
+    try:
+        environment.draw_arena_dressing_ext(surf, seed, t, (cx, cy), fw, fh)
+    except Exception:
+        pass
+
+
 def draw_warp_overlay(surf: pygame.Surface, progress: float, t: float,
-                      center=None, strength: float = 1.0) -> None:
+                      center=None, strength: float = 1.0, size=None) -> None:
     """Radial warp streaks for the vertical -> arena transition."""
     prog = max(0.0, min(1.0, float(progress)))
     env = math.sin(math.pi * prog)
     if env <= 0.02 or strength <= 0.0:
         return
-    cx, cy = center if center is not None else (S.WIDTH * 0.5, S.HEIGHT * 0.5)
+    ow, oh = (int(size[0]), int(size[1])) if size is not None else (S.WIDTH, S.HEIGHT)
+    cx, cy = center if center is not None else (ow * 0.5, oh * 0.5)
     rng = random.Random(9117)
-    overlay = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
-    max_r = math.hypot(S.WIDTH, S.HEIGHT) * 0.55
+    overlay = pygame.Surface((ow, oh), pygame.SRCALPHA)
+    max_r = math.hypot(ow, oh) * 0.55
     for i in range(72):
         ang = rng.uniform(0.0, math.tau)
         base_r = rng.uniform(0.08, 0.55)

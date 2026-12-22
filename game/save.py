@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 
+from . import campaign
 from . import progression
 from . import settings as S
 
@@ -42,7 +43,7 @@ def _data_dir() -> str:
 
 DEFAULT_PATH = os.path.join(_data_dir(), S.SAVE_FILE)
 
-SAVE_VERSION = 4
+SAVE_VERSION = 5
 
 DEFAULTS = {
     "version": SAVE_VERSION,
@@ -71,6 +72,12 @@ DEFAULTS = {
         "manipulator": 0,
         "circuit": 0,
     },
+    # Chapter 2: current chapter, completion flags, alien mods and story flags.
+    "chapter": 1,
+    "chapters_completed": [],
+    "alien_mods": {"weapon": None, "hull": None},
+    "alien_mods_owned": [],
+    "story_flags": {},
 }
 
 
@@ -94,16 +101,21 @@ def load(path: str | None = None) -> dict:
     except (OSError, ValueError):
         pass
     # Old six-watch saves have no version field.  Their unlock counter is
-    # clamped into the new range and the menu keeps working; the extra
-    # tutorial watches are available through "НОВАЯ ИГРА".
-    data["unlocked"] = max(1, min(S.WATCH_COUNT, int(data["unlocked"])))
+    # clamped into the whole campaign range and the menu keeps working.
+    total_watches = campaign.total_watches()
+    try:
+        unlocked_raw = int(data["unlocked"])
+    except (TypeError, ValueError):
+        unlocked_raw = 1
+    data["unlocked"] = max(1, min(total_watches, unlocked_raw))
     data["version"] = SAVE_VERSION
     if not isinstance(data["endings"], list):
         data["endings"] = []
     data["endings"] = [str(e) for e in data["endings"] if isinstance(e, str)]
 
-    # Version 3 adds the station days.  Old saves simply start with no days
-    # completed; the flow marks the ones that are already behind the player.
+    # Version 3 adds the station days.  Version 5 widens the ids to 1..6,
+    # keeping chapter 1 days 1..3 untouched.
+    valid_days = {1, 2, 3, 4, 5, 6}
     days = data.get("days_done", [])
     if not isinstance(days, list):
         days = []
@@ -113,7 +125,7 @@ def load(path: str | None = None) -> dict:
             day = int(value)
         except (TypeError, ValueError):
             continue
-        if 1 <= day <= 3:
+        if day in valid_days:
             clean_days.append(day)
     data["days_done"] = sorted(set(clean_days))
 
@@ -123,11 +135,67 @@ def load(path: str | None = None) -> dict:
     data["day_choices"] = {
         str(day): str(choice)
         for day, choice in choices.items()
-        if str(day) in ("1", "2", "3") and isinstance(choice, str)
+        if str(day) in {str(d) for d in valid_days} and isinstance(choice, str)
     }
 
-    # Version 4 adds the workshop profile.  Missing/invalid fields fall back to
-    # the default workshop without touching campaign progress.
+    # Chapters completed / current chapter sanitisation.
+    raw_completed = data.get("chapters_completed")
+    completed: list[int] = []
+    if isinstance(raw_completed, (list, tuple)):
+        for value in raw_completed:
+            if isinstance(value, bool):
+                continue
+            try:
+                cid = int(value)
+            except (TypeError, ValueError):
+                continue
+            if cid in (1, 2) and cid not in completed:
+                completed.append(cid)
+    # Chapter 1 completion is also inferred from the legacy endings.
+    if any(e in ("true", "duty") for e in data["endings"]) and 1 not in completed:
+        completed.append(1)
+    data["chapters_completed"] = sorted(completed)
+
+    raw_chapter = data.get("chapter", 1)
+    if isinstance(raw_chapter, bool):
+        raw_chapter = 1
+    try:
+        chapter = int(raw_chapter)
+    except (TypeError, ValueError):
+        chapter = 1
+    if chapter not in (1, 2):
+        chapter = 1
+    # Migration: an old save that has already completed chapter 1 can go on
+    # to chapter 2 directly, without replaying the final watch.
+    if (data["unlocked"] >= 12 and 1 in data["chapters_completed"]):
+        chapter = max(chapter, 2)
+        data["unlocked"] = max(data["unlocked"], 13)
+    if chapter == 2 and data["unlocked"] < 13:
+        # A save that explicitly lives in chapter 2 must be able to enter it.
+        data["unlocked"] = 13
+    data["chapter"] = chapter
+
+    # Story flags: bounded primitive values under safe alphanumeric keys.
+    raw_flags = data.get("story_flags")
+    flags: dict[str, object] = {}
+    if isinstance(raw_flags, dict):
+        for key, value in raw_flags.items():
+            if not isinstance(key, str) or not key or len(key) > 48:
+                continue
+            if not all(ch.isalnum() or ch == "_" for ch in key):
+                continue
+            if isinstance(value, bool):
+                flags[key] = value
+            elif isinstance(value, int) and not isinstance(value, bool):
+                flags[key] = max(-1000000, min(1000000, value))
+            elif isinstance(value, float) and value == value and abs(value) != float("inf"):
+                flags[key] = value
+            elif isinstance(value, str):
+                flags[key] = value[:120]
+    data["story_flags"] = flags
+
+    # Version 4 adds the workshop profile; v5 adds alien modifications.
+    # Missing/invalid fields fall back to defaults without touching progress.
     progression.sanitize_profile(data)
     return data
 

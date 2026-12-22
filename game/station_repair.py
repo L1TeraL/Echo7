@@ -95,6 +95,8 @@ class FocusRepair:
         self.message = ""
         self.message_t = 0.0
         self.sfx_t = 0.0
+        self.hot_warn_t = 0.0
+        self.valve_warn_t = 0.0
         self.wind_t = WIND_INTERVAL
         self.pressure = 20.0
         self.locks = 0
@@ -230,6 +232,7 @@ class FocusRepair:
 
     def _update_weld(self, dt: float) -> None:
         self.sfx_t = max(0.0, self.sfx_t - dt)
+        self.hot_warn_t = max(0.0, self.hot_warn_t - dt)
         if self.overheated:
             self.heat = max(0.0, self.heat - COOL_RATE * dt)
             if self.heat <= OVERHEAT_COOL:
@@ -252,8 +255,13 @@ class FocusRepair:
             if self.welding:
                 self.heat = min(HEAT_CAPACITY, self.heat + HEAT_RATE * dt)
                 if self.sfx_t <= 0:
-                    self.scene.sfx("hit", 0.16)
+                    # Torch arc crackle (replaces the old generic "hit" tick).
+                    self.scene.sfx("torch_weld", 0.18)
                     self.sfx_t = random.uniform(0.12, 0.22)
+                # Audible overheat warning once the gauge enters the red zone.
+                if self.heat > HEAT_CAPACITY * 0.72 and self.hot_warn_t <= 0.0:
+                    self.scene.sfx("torch_hot_warn", 0.42)
+                    self.hot_warn_t = 0.42
                 if self.heat >= HEAT_CAPACITY:
                     self._overheat()
         if not self.welding:
@@ -264,7 +272,8 @@ class FocusRepair:
         self.flash = 1.0
         self._message("ПЕРЕГРЕВ — ОТПУСТИ", 1.6)
         self.scene.fx.shake.add(0.18, direction=random.uniform(0.0, math.tau))
-        self.scene.sfx("hurt", 0.35)
+        # Seam rupture has its own torch blow-out cue, not the hull "hurt".
+        self.scene.sfx("torch_rupture", 0.55)
         px, py = self.cursor.x, self.cursor.y
         self._spawn_sparks(px, py, 14, S.RED, 80.0)
         for i in range(len(self.points) - 1):
@@ -285,6 +294,8 @@ class FocusRepair:
                 for blob in random.sample(candidates, min(2, len(candidates))):
                     blob["clean"] = max(0.0, blob["clean"] - WIND_AMOUNT)
                 self._message("ВЕТЕР ПОДНИМАЕТ ПЫЛЬ", 1.2)
+                # Wind carries dust back onto cleaned cells: its own cue.
+                scene.sfx("dust_return", 0.42)
                 for _ in range(6):
                     self._spawn_sparks(
                         random.uniform(10, AREA.w - 10),
@@ -308,11 +319,13 @@ class FocusRepair:
                         1, S.STEEL_MID, 20.0,
                     )
         if self.cleaning and self.sfx_t <= 0:
-            scene.sfx("ui", 0.14)
+            # Brush strokes across the dusty cells.
+            scene.sfx("brush", 0.22)
             self.sfx_t = random.uniform(0.28, 0.42)
 
     def _update_valve(self, dt: float) -> None:
         self.sfx_t = max(0.0, self.sfx_t - dt)
+        self.valve_warn_t = max(0.0, self.valve_warn_t - dt)
         if self.holding:
             self.pressure = min(100.0, self.pressure + PRESSURE_UP * dt)
         else:
@@ -326,7 +339,8 @@ class FocusRepair:
         if low <= self.pressure <= high:
             self.lock_t += dt
             if self.sfx_t <= 0:
-                self.scene.sfx("ui", 0.12)
+                # Soft pressure hiss while the needle sits in the green band.
+                self.scene.sfx("valve_pressure", 0.16)
                 self.sfx_t = 0.6
             if random.random() < dt * 9:
                 self._spawn_sparks(
@@ -338,10 +352,14 @@ class FocusRepair:
                 self.locks = min(LOCKS, self.locks + 1)
                 self.lock_t = 0.0
                 self.lock_flash = 1.0
-                self.scene.sfx("ui_big", 0.3)
+                # Three separate lock clicks: each lock has its own pitch.
+                self.scene.sfx(f"airlock_lock_{self.locks}", 0.55)
                 self._message(f"ЗАМОК {self.locks}/{LOCKS}", 0.9)
         elif self.pressure < PRESSURE_LOW:
             self.lock_t = max(0.0, self.lock_t - dt * 0.7)
+            if self.valve_warn_t <= 0.0:
+                self.scene.sfx("valve_low", 0.4)
+                self.valve_warn_t = 0.9
 
     def _rupture(self) -> None:
         self.pressure = 18.0
@@ -350,7 +368,8 @@ class FocusRepair:
         self.lock_flash = 1.0
         self._message("КЛАПАН СОРВАЛО — ДАВЛЕНИЕ СБРОШЕНО", 1.8)
         self.scene.fx.shake.add(0.25, direction=math.pi / 2)
-        self.scene.sfx("hurt", 0.4)
+        # Valve burst is distinct from torch rupture and generic hurt.
+        self.scene.sfx("valve_burst", 0.6)
         self._spawn_sparks(AREA.w * 0.55, AREA.h * 0.4, 18, S.RED, 90.0)
 
     def _update_particles(self, dt: float) -> None:
@@ -365,10 +384,11 @@ class FocusRepair:
         self.sparks = kept
 
     # -- drawing -------------------------------------------------------
-    def draw(self, surf: pygame.Surface, scene) -> None:
-        dim = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
-        dim.fill((*S.VOID, 64 + int(38 * self.intro)))
-        surf.blit(dim, (0, 0))
+    def draw(self, surf: pygame.Surface, scene, shade: bool = True) -> None:
+        if shade:
+            dim = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
+            dim.fill((*S.VOID, 64 + int(38 * self.intro)))
+            surf.blit(dim, (0, 0))
 
         sx, sy = scene.fx.shake.offset
         sx //= 2

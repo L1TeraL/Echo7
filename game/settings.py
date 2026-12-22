@@ -147,6 +147,11 @@ BOSS_REWARDS = {
     "harvester": {"score": 1600, "sparks": 60, "shards": 3, "bonus": 300},
     "shepherd": {"score": 5000, "sparks": 100, "shards": 3, "bonus": 300},
     "herder": {"score": 900, "sparks": 40, "shards": 1, "bonus": 150},
+    # Chapter 2 bosses.
+    "fortress": {"score": 2600, "sparks": 95, "shards": 3, "bonus": 350},
+    "distorter": {"score": 3000, "sparks": 115, "shards": 3, "bonus": 400},
+    "leviathan_first": {"score": 2100, "sparks": 75, "shards": 2, "bonus": 320},
+    "leviathan_final": {"score": 5200, "sparks": 160, "shards": 3, "bonus": 500},
 }
 BOSS_PHASE_DROPS = {
     "harvester": {2: "repair"},
@@ -155,6 +160,12 @@ BOSS_PHASE_DROPS = {
 }
 
 # --- Misc ------------------------------------------------------------------
+# Chapter 1 still owns watches 1..12 (kept as WATCH_COUNT for old callers and
+# tests).  Chapter 2 appends watches 13..26; campaign.total_watches() is the
+# single source of truth for the whole campaign.
 WATCH_COUNT = 12
+CHAPTER_1_WATCH_COUNT = 12
+CHAPTER_2_WATCH_COUNT = 14
+TOTAL_WATCH_COUNT = CHAPTER_1_WATCH_COUNT + CHAPTER_2_WATCH_COUNT
 TRUE_ENDING_SHARDS = 12
 SAVE_FILE = "save.json"

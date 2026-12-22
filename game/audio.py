@@ -1,237 +1,754 @@
-"""Procedurally synthesised chiptune SFX and ambience.
+"""Sound engine for «ЭХО-7: Последний свет» — chapter one soundscape.
 
-No audio assets: everything is generated at startup with the standard library.
-If the mixer cannot be initialised (CI, headless, no device) the game silently
-continues without sound.
+Design
+------
+* **Procedural fallback first.**  Every cue, loop and comm signal has a
+  deterministic procedural version built by :mod:`game.audio_synth`, so the
+  game is fully playable without a single audio asset.
+* **Local replaceable files.**  Music, ambience, voice lines (and even
+  individual effects) can be overridden without touching game code by dropping
+  a file named after its cue key into ``assets/audio/<folder>/`` (or the
+  directory named by ``ECHO7_AUDIO_DIR``).  Supported extensions: ``.ogg``,
+  ``.wav``, ``.mp3``, ``.flac``.  Missing or broken files silently fall back
+  to the procedural version.
+* **Separate buses.**  Music (channel 0), ambience (channel 1), voice
+  (channel 2), warnings (channel 3) and preview (channel 4) are reserved;
+  gameplay effects use the remaining channels, so a hit can never cut a
+  warning, voice line or the music bed.
+* **Mix priority.**  Warnings to the player → key spoken line → impacts and
+  rewards → music and background.  Spoken lines duck music and ambience,
+  warnings replace each other on their own channel, and frequent cues are
+  throttled and limited in polyphony so they never stack into crackle.
+* **No device, no crash.**  If the mixer cannot be initialised (CI, headless
+  or a machine without an audio device) every method becomes a silent no-op.
+
+No network access, paid services or external assets are required.
 """
 from __future__ import annotations
 
-import math
-import random
+import os
+import sys
+import time
 from array import array
 
 import pygame
 
-SR = 22050
+from . import audio_synth as synth
+from .audio_synth import SR
+from .voice_lines import (
+    RADIO_COMM,
+    VOICE_DIR,
+    VOICE_LINES,
+    voice_for_text,
+)
+
+AUDIO_EXTENSIONS = (".ogg", ".wav", ".mp3", ".flac")
+AUDIO_FOLDERS = ("music", "ambience", "voice", "sfx")
+
+# Reserved mixer channels: nothing in the game may steal them.
+CH_MUSIC = 0
+CH_AMBIENCE = 1
+CH_VOICE = 2
+CH_WARNING = 3
+CH_PREVIEW = 4
+RESERVED_CHANNELS = 5
+TOTAL_CHANNELS = 32
+
+# Logical cue aliases.  Legacy names ("shoot", "pickup", ...) are real cues
+# in their own right and stay unaliased so old call sites keep working.
+SFX_ALIASES: dict[str, str] = {
+    # Chapter 2 beam cues reuse the existing synthesized hardware palette.
+    "shoot_beam": "shoot_lancet",
+    "beam_overheat": "torch_hot_warn",
+    "anomaly_hum": "warp_pulse",
+}
+
+# Mix priority categories.  "warn" and "voice" are the top two tiers; "ui" and
+# "sfx" are impact/reward/general cues; music and ambience live on their own
+# buses.
+WARN_SFX = {
+    "warning", "alarm_boss", "alarm_hull", "alarm_colony", "o2_low",
+    "spark_warn", "dust_lunge", "torch_hot_warn", "valve_low",
+    "herder_lunge_warn", "herder_dash_warn", "harvester_sweep_charge",
+    "shepherd_ray_charge",
+}
+UI_SFX = {
+    "ui", "ui_big", "ui_confirm", "ui_back", "ui_denied", "ui_toggle",
+    "pause_in", "pause_out", "type",
+}
+VOICE_SFX = {
+    "comm_sova", "comm_soyka", "comm_shep", "comm_harvester", "comm_static",
+    "comm_archive",
+}
+
+# Minimum seconds between retriggers of the same cue (anti-crackle).
+THROTTLE = {
+    "shoot_impulse": 0.035,
+    "shoot_fan": 0.035,
+    "shoot_lancet": 0.035,
+    "shoot_plasma": 0.035,
+    "shoot_rifle": 0.035,
+    "hit_meteor": 0.035,
+    "hit_enemy": 0.035,
+    "hit_boss": 0.03,
+    "hit_boss_open": 0.03,
+    "shield_ricochet": 0.05,
+    "invuln_ping": 0.08,
+    "hit_shield": 0.06,
+    "hurt": 0.08,
+    "dash": 0.05,
+    "enemy_shoot": 0.045,
+    "explode": 0.035,
+    "explode_meteor": 0.035,
+    "explode_big": 0.05,
+    "shatter_plasma": 0.05,
+    "plasma_explode": 0.04,
+    "step_metal": 0.08,
+    "step_metal_carry": 0.08,
+    "brush": 0.06,
+    "torch_weld": 0.055,
+    "valve_pressure": 0.06,
+    "type": 0.035,
+    "comm_sova": 0.06,
+    "comm_soyka": 0.06,
+    "comm_shep": 0.06,
+    "ui": 0.03,
+    "ui_denied": 0.12,
+    "ui_confirm": 0.05,
+    "ui_back": 0.05,
+    "alarm_hull": 0.3,
+    "alarm_colony": 0.3,
+    "torch_hot_warn": 0.25,
+    "valve_low": 0.3,
+    "spark_warn": 0.2,
+    "pickup_repair": 0.05,
+    "pickup_rapid": 0.05,
+    "pickup_triple": 0.05,
+    "pickup_shield": 0.05,
+    "shard": 0.05,
+    "reward": 0.08,
+    "weapon_switch": 0.06,
+    "purchase_ok": 0.06,
+}
+
+# Maximum simultaneous voices of one cue.
+MAX_STACK = {
+    "shoot_impulse": 3,
+    "shoot_fan": 2,
+    "shoot_lancet": 2,
+    "shoot_plasma": 2,
+    "shoot_rifle": 3,
+    "hit_meteor": 2,
+    "hit_enemy": 2,
+    "hit_boss": 2,
+    "enemy_shoot": 2,
+    "explode": 2,
+    "explode_meteor": 2,
+    "step_metal": 1,
+    "step_metal_carry": 1,
+    "type": 2,
+    "comm_sova": 1,
+    "comm_soyka": 1,
+    "comm_shep": 1,
+}
+DEFAULT_MAX_STACK = 2
 
 
-def _clamp16(v: float) -> int:
-    if v > 32767:
-        return 32767
-    if v < -32768:
-        return -32768
-    return int(v)
+# ---------------------------------------------------------------------------
+# Local audio directory discovery
+# ---------------------------------------------------------------------------
+
+def project_root() -> str:
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def _tone(freq: float, dur: float, kind: str = "square", vol: float = 0.3,
-          slide: float = 1.0, decay: float = 2.0, duty: float = 0.5) -> array:
-    n = max(1, int(SR * dur))
-    out = array("h")
-    phase = 0.0
-    rng = random.Random(int(freq * 13 + dur * 977))
-    for i in range(n):
-        t = i / n
-        f = freq * (slide ** t)
-        phase += f / SR
-        ph = phase % 1.0
-        if kind == "square":
-            s = 1.0 if ph < duty else -1.0
-        elif kind == "saw":
-            s = 2.0 * ph - 1.0
-        elif kind == "sine":
-            s = math.sin(math.tau * ph)
-        elif kind == "tri":
-            s = 4.0 * abs(ph - 0.5) - 1.0
-        else:  # noise
-            s = rng.uniform(-1, 1)
-        env = (1.0 - t) ** decay
-        out.append(_clamp16(s * env * vol * 32767))
-    return out
+def audio_search_dirs() -> list[str]:
+    """Directories searched for local audio overrides, in priority order."""
+    dirs: list[str] = []
+
+    def add(path: str | None) -> None:
+        if not path:
+            return
+        path = os.path.abspath(os.path.expanduser(path))
+        if path not in dirs:
+            dirs.append(path)
+
+    add(os.environ.get("ECHO7_AUDIO_DIR"))
+    bundle = getattr(sys, "_MEIPASS", None)
+    if bundle:
+        add(os.path.join(bundle, "assets", "audio"))
+    if getattr(sys, "frozen", False):
+        exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+        add(os.path.join(exe_dir, "assets", "audio"))
+        if sys.platform == "darwin":
+            # .../ECHO-7.app/Contents/MacOS/ECHO-7 -> Contents/Resources
+            add(os.path.join(os.path.dirname(exe_dir), "Resources", "assets", "audio"))
+    add(os.path.join(project_root(), "assets", "audio"))
+    return dirs
 
 
-def _mix(*tracks: array) -> array:
-    length = max(len(t) for t in tracks)
-    out = array("h", bytes(2 * length))
-    for i in range(length):
-        acc = 0
-        for tr in tracks:
-            if i < len(tr):
-                acc += tr[i]
-        out[i] = _clamp16(acc)
-    return out
+def _safe_key(key: str) -> bool:
+    return bool(key) and all(ch.isalnum() or ch in "_-" for ch in key)
 
 
-def _seq(notes: list[tuple[float, float]], kind="square", vol=0.22, duty=0.5) -> array:
-    parts = []
-    for freq, dur in notes:
-        parts.append(_tone(freq, dur, kind, vol, decay=1.6, duty=duty))
-    return _mix(*parts)
+def find_audio_file(folder: str, key: str) -> str | None:
+    """Return the first local override file for ``folder/key`` if present."""
+    if folder not in AUDIO_FOLDERS or not _safe_key(str(key)):
+        return None
+    for root in audio_search_dirs():
+        base = os.path.join(root, folder, str(key))
+        for ext in AUDIO_EXTENSIONS:
+            path = base + ext
+            if os.path.isfile(path):
+                return path
+    return None
 
 
-def _sound(data: array) -> pygame.mixer.Sound:
-    return pygame.mixer.Sound(buffer=data.tobytes())
+def available_local_files() -> dict[str, dict[str, str]]:
+    """Map folder -> key -> path for every local override currently found."""
+    found: dict[str, dict[str, str]] = {f: {} for f in AUDIO_FOLDERS}
+    for root in reversed(audio_search_dirs()):
+        for folder in AUDIO_FOLDERS:
+            directory = os.path.join(root, folder)
+            if not os.path.isdir(directory):
+                continue
+            for entry in sorted(os.listdir(directory)):
+                stem, ext = os.path.splitext(entry)
+                if ext.lower() in AUDIO_EXTENSIONS and _safe_key(stem):
+                    found[folder][stem] = os.path.join(directory, entry)
+    return found
 
+
+def canonical_music(name: str) -> str | None:
+    if not isinstance(name, str) or not name:
+        return None
+    name = synth.MUSIC_ALIASES.get(name, name)
+    return name if name in synth.MUSIC_CONFIGS else None
+
+
+def canonical_sfx(name: str) -> str:
+    return SFX_ALIASES.get(name, name)
+
+
+# ---------------------------------------------------------------------------
+# Audio engine
+# ---------------------------------------------------------------------------
 
 class Audio:
     def __init__(self) -> None:
         self.enabled = False
         self.muted = False
-        self.sounds: dict[str, pygame.mixer.Sound] = {}
-        self.tracks: dict[str, pygame.mixer.Sound] = {}
+        self.paused = False
+        # Separate user-facing bus levels (0..1).  Music, ambience and voice
+        # each have their own bus; effects include warnings and UI.
+        self.music_volume = 0.62
+        self.ambience_volume = 0.50
+        self.sfx_volume = 0.85
+        self.voice_volume = 0.95
         self.current_track: str | None = None
+        self.current_ambience: str | None = None
+        self.sounds: dict[str, pygame.mixer.Sound | None] = {}
+        self.tracks: dict[str, pygame.mixer.Sound] = {}
+        self.ambiences: dict[str, pygame.mixer.Sound] = {}
+        self._voice_files: dict[str, pygame.mixer.Sound | None] = {}
+        self._last_played: dict[str, float] = {}
+        self._active: dict[str, list] = {}
+        self._duck_sources: set[str] = set()
+        self._radio_hold = 0.0
+        self._voice_is_radio = False
+        self._last_duck = -1.0
+        self.music_starts = 0
         try:
-            pygame.mixer.pre_init(SR, -16, 1, 512)
-            pygame.mixer.init()
-            pygame.mixer.set_num_channels(24)
-            # Channel 0 is the music bed; SFX must never steal it.
-            pygame.mixer.set_reserved(1)
-            self.enabled = pygame.mixer.get_init() is not None
+            if pygame.mixer.get_init() is not None:
+                pygame.mixer.quit()
+            pygame.mixer.init(SR, -16, 1, 512)
+            fmt = pygame.mixer.get_init()
+            self.enabled = bool(fmt and fmt[0] == SR and fmt[2] == 1)
+            if not self.enabled and fmt is not None:
+                # Unexpected native format: stay silent rather than play
+                # 22 kHz mono buffers at the wrong speed/pitch.
+                pygame.mixer.quit()
         except pygame.error:
             self.enabled = False
         if self.enabled:
-            self._build_sfx()
-            self._build_tracks()
+            try:
+                pygame.mixer.set_num_channels(TOTAL_CHANNELS)
+                pygame.mixer.set_reserved(RESERVED_CHANNELS)
+                self._apply_volumes()
+            except pygame.error:
+                self.enabled = False
 
     # ------------------------------------------------------------------
-    def _build_sfx(self) -> None:
-        s = self.sounds
-        s["shoot"] = _sound(_tone(920, 0.055, "square", 0.18, slide=0.55, decay=1.2, duty=0.3))
-        s["enemy_shoot"] = _sound(_tone(330, 0.09, "square", 0.13, slide=0.6, decay=1.5, duty=0.5))
-        s["hit"] = _sound(_tone(180, 0.05, "noise", 0.16, decay=2.0))
-        s["explode"] = _sound(
-            _mix(
-                _tone(90, 0.32, "noise", 0.22, decay=2.2),
-                _tone(150, 0.25, "square", 0.12, slide=0.4, decay=2.0),
-            )
-        )
-        s["explode_big"] = _sound(
-            _mix(
-                _tone(60, 0.55, "noise", 0.3, decay=1.8),
-                _tone(110, 0.5, "square", 0.16, slide=0.35, decay=1.6),
-                _tone(220, 0.2, "saw", 0.08, slide=0.8, decay=2.0),
-            )
-        )
-        s["pickup"] = _sound(
-            _mix(
-                _tone(660, 0.07, "square", 0.16),
-                array("h", bytes(2 * int(SR * 0.05))) + _tone(990, 0.1, "square", 0.16),
-            )
-        )
-        s["shard"] = _sound(
-            _mix(
-                _tone(880, 0.12, "tri", 0.2, decay=1.4),
-                _tone(1320, 0.16, "tri", 0.16, decay=1.6),
-                _tone(1760, 0.2, "sine", 0.1, decay=1.8),
-            )
-        )
-        s["dash"] = _sound(_tone(420, 0.16, "noise", 0.15, slide=2.4, decay=1.6))
-        s["hurt"] = _sound(
-            _mix(
-                _tone(140, 0.28, "square", 0.2, slide=0.45, decay=1.4),
-                _tone(70, 0.32, "saw", 0.12, slide=0.7, decay=1.4),
-            )
-        )
-        s["warning"] = _sound(
-            _mix(
-                _tone(440, 0.1, "square", 0.14, duty=0.25),
-                array("h", bytes(2 * int(SR * 0.14))) + _tone(330, 0.14, "square", 0.14, duty=0.25),
-            )
-        )
-        s["boss_phase"] = _sound(
-            _mix(
-                _tone(70, 0.7, "saw", 0.18, slide=0.5, decay=1.2),
-                _tone(140, 0.6, "square", 0.1, slide=0.6, decay=1.4),
-            )
-        )
-        s["boss_laser"] = _sound(_tone(1200, 0.35, "saw", 0.1, slide=0.3, decay=1.6))
-        s["ui"] = _sound(_tone(1000, 0.04, "square", 0.12, duty=0.5))
-        s["ui_big"] = _sound(
-            _mix(_tone(660, 0.07, "square", 0.14), array("h", bytes(2 * 700)) + _tone(990, 0.1, "square", 0.14))
-        )
-        s["type"] = _sound(_tone(1500, 0.012, "square", 0.04, decay=1.0))
+    # Loading helpers (procedural fallback + local overrides)
+    # ------------------------------------------------------------------
+    def _load_local_sound(self, folder: str, key: str) -> pygame.mixer.Sound | None:
+        path = find_audio_file(folder, key)
+        if path is None:
+            return None
+        try:
+            return pygame.mixer.Sound(path)
+        except Exception:
+            return None
+
+    def _get_sfx(self, name: str) -> pygame.mixer.Sound | None:
+        if name in self.sounds:
+            return self.sounds[name]
+        snd = self._load_local_sound("sfx", name)
+        if snd is None:
+            data = synth.build_sfx(name)
+            if data is not None:
+                try:
+                    snd = pygame.mixer.Sound(buffer=data.tobytes())
+                except pygame.error:
+                    snd = None
+        self.sounds[name] = snd
+        return snd
+
+    def _get_music(self, name: str) -> pygame.mixer.Sound | None:
+        if name in self.tracks:
+            return self.tracks[name]
+        snd = self._load_local_sound("music", name)
+        if snd is None:
+            try:
+                data = synth.build_music(name)
+                snd = pygame.mixer.Sound(buffer=data.tobytes())
+            except pygame.error:
+                snd = None
+        if snd is not None:
+            self.tracks[name] = snd
+        return snd
+
+    def _get_ambience(self, name: str) -> pygame.mixer.Sound | None:
+        if name in self.ambiences:
+            return self.ambiences[name]
+        snd = self._load_local_sound("ambience", name)
+        if snd is None:
+            data = synth.build_ambience(name)
+            if data is not None:
+                try:
+                    snd = pygame.mixer.Sound(buffer=data.tobytes())
+                except pygame.error:
+                    snd = None
+        if snd is not None:
+            self.ambiences[name] = snd
+        return snd
+
+    def _get_voice_file(self, voice_id: str) -> pygame.mixer.Sound | None:
+        if voice_id in self._voice_files:
+            return self._voice_files[voice_id]
+        # Voice overrides live in their own folder and never fall back to an
+        # effects file with the same name.
+        path = find_audio_file(VOICE_DIR, voice_id)
+        snd = None
+        if path is not None:
+            try:
+                snd = pygame.mixer.Sound(path)
+            except Exception:
+                snd = None
+        self._voice_files[voice_id] = snd
+        return snd
 
     # ------------------------------------------------------------------
-    def _track(self, bpm: float, chords: list[tuple[int, int, int]], mood: str) -> pygame.mixer.Sound:
-        """Build a looping ambient/chiptune bed from a chord progression."""
-        sr = SR
-        beat = 60.0 / bpm
-        chord_dur = beat * 2.0
-        bars = len(chords)
-        total = int(sr * chord_dur * bars)
-        out = array("h")
-        rng = random.Random(hash(mood) & 0xFFFF)
-        arp_div = 4 if mood != "ending" else 2
-        step = chord_dur / arp_div
-        base_vol = 0.16 if mood == "boss" else 0.13
-        for i in range(total):
-            t = i / sr
-            bar = int(t / chord_dur) % bars
-            root, third, fifth = chords[bar]
-            local = t % step
-            # pad (soft detuned triangle)
-            pad = 0.0
-            for f in (root, third, fifth):
-                pad += math.sin(math.tau * f * t) + 0.4 * math.sin(math.tau * f * 1.006 * t)
-            pad *= 0.035 * (0.75 + 0.25 * math.sin(t * 0.7))
-            # bass pulse
-            bass_env = math.exp(-((t % beat) * 7.0))
-            bass = math.sin(math.tau * (root / 2) * t) * bass_env * 0.075
-            # arp pluck
-            arp_notes = (root * 2, third * 2, fifth * 2, third * 2)
-            idx = int((t % chord_dur) / step) % arp_div
-            af = arp_notes[idx % 4]
-            arp_env = math.exp(-local * (11.0 if mood != "ending" else 6.0))
-            arp = math.sin(math.tau * af * t) * arp_env * (0.05 if mood != "boss" else 0.07)
-            # airy noise swell on each bar
-            bar_t = t % chord_dur
-            swell = math.exp(-bar_t * 5.0) * 0.012
-            noise = rng.uniform(-1, 1) * swell
-            s = (pad + bass + arp + noise) * base_vol * 6.0
-            out.append(_clamp16(s * 32767))
-        return _sound(out)
+    # Mix buses
+    # ------------------------------------------------------------------
+    def _voice_busy(self) -> bool:
+        if not self.enabled:
+            return False
+        try:
+            return bool(pygame.mixer.Channel(CH_VOICE).get_busy())
+        except pygame.error:
+            return False
 
-    def _build_tracks(self) -> None:
-        A2, C3, E3 = 110.0, 130.81, 164.81
-        F2, A3, C4 = 87.31, 220.0, 261.63
-        D2, F3, A3b = 73.42, 174.61, 220.0
-        G2, B2, D3 = 98.0, 123.47, 146.83
-        E2, G2b, B2b = 82.41, 98.0, 123.47
-        self.tracks["menu"] = self._track(66, [(A2, C3, E3), (F2, A3, C4), (D2, F3, A3b), (G2, B2, D3)], "calm")
-        self.tracks["space"] = self._track(78, [(A2, C3, E3), (F2, A3, C4), (D2, F3, A3b), (E2, G2b, B2b)], "space")
-        self.tracks["boss"] = self._track(104, [(D2, F3, A3b), (D2, F3, A3b), (E2, G2b, B2b), (A2, C3, E3)], "boss")
-        self.tracks["ending"] = self._track(52, [(F2, A3, C4), (C3, E3, G2), (A2, C3, E3), (G2, B2, D3)], "ending")
+    def duck_factor(self) -> float:
+        """Current attenuation applied to music and ambience."""
+        f = 1.0
+        if self.paused:
+            f *= 0.22
+        if "scene" in self._duck_sources:
+            f *= 0.60
+        if self._radio_hold > 0.0:
+            f *= 0.58
+        if self._voice_busy():
+            f *= 0.50
+        return f
 
+    def _apply_volumes(self) -> None:
+        if not self.enabled:
+            return
+        f = self.duck_factor()
+        self._last_duck = f
+        try:
+            mute = 0.0 if self.muted else 1.0
+            pygame.mixer.Channel(CH_MUSIC).set_volume(self.music_volume * f * mute)
+            pygame.mixer.Channel(CH_AMBIENCE).set_volume(self.ambience_volume * f * mute)
+        except pygame.error:
+            pass
+
+    def _ducking_for_effects(self) -> bool:
+        return (
+            self._radio_hold > 0.0
+            or self._voice_busy()
+            or "scene" in self._duck_sources
+        )
+
+    def _free_channel(self):
+        """Return a free channel above the reserved buses.
+
+        ``pygame.mixer.find_channel`` is not used here because pygame-ce may
+        return reserved channels from it; scanning explicitly guarantees that
+        an effect can never overwrite music, ambience, voice or warnings.
+        """
+        try:
+            for index in range(RESERVED_CHANNELS, TOTAL_CHANNELS):
+                ch = pygame.mixer.Channel(index)
+                if not ch.get_busy():
+                    return ch
+        except pygame.error:
+            return None
+        return None
+
+    # ------------------------------------------------------------------
+    # Effects
     # ------------------------------------------------------------------
     def play(self, name: str, volume: float = 0.55) -> None:
-        if not self.enabled:
+        """Play one procedural/local effect through its priority bus."""
+        if not self.enabled or self.muted:
             return
-        snd = self.sounds.get(name)
-        if snd is not None:
-            snd.set_volume(0.0 if self.muted else volume)
-            snd.play()
+        name = canonical_sfx(name)
+        if name in WARN_SFX:
+            category = "warn"
+        elif name in UI_SFX:
+            category = "ui"
+        elif name in VOICE_SFX:
+            category = "voice"
+        else:
+            category = "sfx"
+        if self.paused and category not in ("warn", "ui"):
+            return
+        snd = self._get_sfx(name)
+        if snd is None:
+            return
+        now = time.monotonic()
+        throttle = THROTTLE.get(name, 0.0)
+        if throttle > 0.0 and now - self._last_played.get(name, -999.0) < throttle:
+            return
+        active = [ch for ch in self._active.get(name, []) if ch.get_busy()]
+        self._active[name] = active
+        if len(active) >= MAX_STACK.get(name, DEFAULT_MAX_STACK):
+            return
+        if category == "warn":
+            ch = pygame.mixer.Channel(CH_WARNING)
+            ch.stop()
+            # Player warnings sit above impacts/rewards in the mix and are
+            # never reduced by voice ducking.
+            eff = max(0.0, min(1.0, volume * min(1.0, self.sfx_volume * 1.25)))
+        else:
+            ch = self._free_channel()
+            if ch is None:
+                return
+            gain = self.sfx_volume
+            if category == "sfx" and self._ducking_for_effects():
+                gain *= 0.72
+            eff = max(0.0, min(1.0, volume * gain))
+        try:
+            ch.play(snd)
+            ch.set_volume(eff)
+        except pygame.error:
+            return
+        self._last_played[name] = now
+        active.append(ch)
 
-    def music(self, name: str) -> None:
+    # ------------------------------------------------------------------
+    # Music and ambience
+    # ------------------------------------------------------------------
+    def music(self, name: str, fade_ms: int = 350) -> None:
         if not self.enabled:
             return
-        ch = pygame.mixer.Channel(0)
-        if self.current_track == name and ch.get_busy():
+        canonical = canonical_music(name)
+        if canonical is None:
             return
-        track = self.tracks.get(name)
+        try:
+            ch = pygame.mixer.Channel(CH_MUSIC)
+        except pygame.error:
+            return
+        if self.current_track == canonical and ch.get_busy():
+            # Same bed: never restart it (crucial after leaving pause).
+            self._apply_volumes()
+            return
+        track = self._get_music(canonical)
         if track is None:
             return
-        self.current_track = name
-        # use a dedicated channel so SFX never cut the bed
-        ch.play(track, loops=-1, fade_ms=500)
-        ch.set_volume(0.0 if self.muted else 0.35)
+        self.current_track = canonical
+        self.music_starts += 1
+        try:
+            ch.play(track, loops=-1, fade_ms=max(0, int(fade_ms)))
+            self._apply_volumes()
+        except pygame.error:
+            self.current_track = None
+            self.music_starts -= 1
 
-    def stop_music(self) -> None:
+    def stop_music(self, fade_ms: int = 400) -> None:
         if not self.enabled:
             return
-        pygame.mixer.Channel(0).fadeout(400)
+        try:
+            pygame.mixer.Channel(CH_MUSIC).fadeout(max(0, int(fade_ms)))
+        except pygame.error:
+            pass
         self.current_track = None
+
+    def ambience(self, name: str, fade_ms: int = 450) -> None:
+        if not self.enabled:
+            return
+        if name not in synth.AMBIENCE_BUILDERS:
+            return
+        try:
+            ch = pygame.mixer.Channel(CH_AMBIENCE)
+        except pygame.error:
+            return
+        if self.current_ambience == name and ch.get_busy():
+            self._apply_volumes()
+            return
+        track = self._get_ambience(name)
+        if track is None:
+            return
+        self.current_ambience = name
+        try:
+            ch.play(track, loops=-1, fade_ms=max(0, int(fade_ms)))
+            self._apply_volumes()
+        except pygame.error:
+            self.current_ambience = None
+
+    def stop_ambience(self, fade_ms: int = 350) -> None:
+        if not self.enabled:
+            return
+        try:
+            pygame.mixer.Channel(CH_AMBIENCE).fadeout(max(0, int(fade_ms)))
+        except pygame.error:
+            pass
+        self.current_ambience = None
+
+    # ------------------------------------------------------------------
+    # Pause, mute, ducking
+    # ------------------------------------------------------------------
+    def set_paused(self, paused: bool) -> None:
+        """Muffle the world while keeping the music bed playing in place."""
+        self.paused = bool(paused)
+        self._apply_volumes()
 
     def toggle_mute(self) -> bool:
         self.muted = not self.muted
         if self.enabled:
-            pygame.mixer.Channel(0).set_volume(0.0 if self.muted else 0.35)
+            try:
+                if self.muted:
+                    for index in range(CH_VOICE, TOTAL_CHANNELS):
+                        pygame.mixer.Channel(index).stop()
+                    self._voice_is_radio = False
+                    self._radio_hold = 0.0
+                for index in range(CH_VOICE, TOTAL_CHANNELS):
+                    if self.muted:
+                        pygame.mixer.Channel(index).set_volume(0.0)
+            except pygame.error:
+                pass
+            self._apply_volumes()
         return self.muted
+
+    def set_duck(self, source: str, active: bool) -> None:
+        if active:
+            self._duck_sources.add(source)
+        else:
+            self._duck_sources.discard(source)
+        self._apply_volumes()
+
+    def scene_change(self) -> None:
+        """Stop per-scene voice/preview/pause/duck state (music continues)."""
+        self.stop_voice()
+        self.stop_preview()
+        self._duck_sources.clear()
+        self.paused = False
+        self._radio_hold = 0.0
+        self._apply_volumes()
+
+    def update(self, dt: float) -> None:
+        if not self.enabled:
+            return
+        if self._radio_hold > 0.0:
+            self._radio_hold = max(0.0, self._radio_hold - float(dt))
+            if self._radio_hold <= 0.0 and self._voice_is_radio:
+                self._voice_is_radio = False
+        # Re-apply only when the factor actually changed; volume updates are
+        # cheap and idempotent, so this is safe even at 60 fps.
+        factor = self.duck_factor()
+        if abs(factor - self._last_duck) > 1e-4:
+            self._apply_volumes()
+
+    # ------------------------------------------------------------------
+    # Voice lines and comm signals
+    # ------------------------------------------------------------------
+    def _play_on_voice_channel(self, snd: pygame.mixer.Sound, volume: float) -> None:
+        try:
+            ch = pygame.mixer.Channel(CH_VOICE)
+            ch.stop()
+            ch.play(snd)
+            ch.set_volume(max(0.0, min(1.0, volume * self.voice_volume)))
+        except pygame.error:
+            pass
+        self._apply_volumes()
+
+    def play_comm(self, name: str, volume: float = 0.5) -> None:
+        """Short procedural comm blip on the voice channel (fallback)."""
+        if not self.enabled or self.muted:
+            return
+        name = canonical_sfx(name)
+        snd = self._get_sfx(name)
+        if snd is None:
+            return
+        self._play_on_voice_channel(snd, volume)
+
+    def _play_voice_file(self, voice_id: str, volume: float = 0.9) -> bool:
+        if not self.enabled or self.muted:
+            return False
+        snd = self._get_voice_file(voice_id)
+        if snd is None:
+            return False
+        self._play_on_voice_channel(snd, volume)
+        return True
+
+    def voice_active(self) -> bool:
+        """True while a voice/comm clip or a ducked radio line is active."""
+        return self._radio_hold > 0.0 or self._voice_busy()
+
+    def _stop_voice_channel(self) -> None:
+        if self.enabled:
+            try:
+                pygame.mixer.Channel(CH_VOICE).stop()
+            except pygame.error:
+                pass
+
+    def cue_dialogue_line(self, text: str, portrait: str) -> bool:
+        """Trigger audio for one newly shown dialogue line.
+
+        Returns ``True`` when a local voice recording started.  Without a
+        recording a key phrase plays a short comm signal; non-key Soyka lines
+        stay silent and rely on the text and the typewriter tick.
+        """
+        if not self.enabled or self.muted:
+            return False
+        # A new line always replaces the previous line's comm/voice clip.
+        self._stop_voice_channel()
+        vl = voice_for_text(text)
+        if vl is not None:
+            if self._play_voice_file(vl.id, 0.9):
+                self._voice_is_radio = False
+                return True
+            self.play_comm(vl.comm_fallback, 0.55)
+            return False
+        if portrait == "pilot":
+            # Only Soyka's selected key phrases are voiced.
+            return False
+        fallback = {
+            "sova": "comm_sova",
+            "shepherd": "comm_shep",
+            "harvester": "comm_harvester",
+            "static": "comm_static",
+        }.get(portrait)
+        if fallback is not None:
+            self.play_comm(fallback, 0.40 if portrait == "sova" else 0.55)
+        return False
+
+    def cue_archive_line(self, text: str) -> bool:
+        """Archive log line: local recording if present, else archive blip."""
+        if not self.enabled or self.muted:
+            return False
+        self._stop_voice_channel()
+        vl = voice_for_text(text)
+        if vl is not None and self._play_voice_file(vl.id, 0.88):
+            self._voice_is_radio = False
+            return True
+        self.play_comm("comm_archive", 0.5)
+        return False
+
+    def radio_cue(self, text: str, who: str = "sova", hold: float = 2.2) -> None:
+        """Start a live radio line: voice file or comm blip, duck background."""
+        if not self.enabled or self.muted:
+            return
+        vl = voice_for_text(text)
+        played_file = False
+        if vl is not None:
+            played_file = self._play_voice_file(vl.id, 0.88)
+        if played_file:
+            self._voice_is_radio = True
+        else:
+            fallback = RADIO_COMM.get(who, "comm_sova")
+            vol = 0.42 if who == "sova" else 0.6
+            self.play_comm(fallback, vol)
+            self._voice_is_radio = False
+        self._radio_hold = max(self._radio_hold, max(0.4, float(hold)))
+        self._apply_volumes()
+
+    def clear_radio(self) -> None:
+        self._radio_hold = 0.0
+        if self._voice_is_radio and self.enabled:
+            try:
+                pygame.mixer.Channel(CH_VOICE).stop()
+            except pygame.error:
+                pass
+        self._voice_is_radio = False
+        self._apply_volumes()
+
+    def stop_voice(self) -> None:
+        if self.enabled:
+            try:
+                pygame.mixer.Channel(CH_VOICE).stop()
+            except pygame.error:
+                pass
+        self._voice_is_radio = False
+        self._radio_hold = 0.0
+        self._apply_volumes()
+
+    # ------------------------------------------------------------------
+    # Workshop preview (quiet, dedicated channel, stopped on close)
+    # ------------------------------------------------------------------
+    def preview_play(self, name: str, volume: float = 0.2) -> None:
+        if not self.enabled or self.muted or self.paused:
+            return
+        name = canonical_sfx(name)
+        now = time.monotonic()
+        if now - self._last_played.get("preview", -999.0) < 0.07:
+            return
+        snd = self._get_sfx(name)
+        if snd is None:
+            return
+        try:
+            ch = pygame.mixer.Channel(CH_PREVIEW)
+            ch.stop()
+            ch.play(snd)
+            ch.set_volume(max(0.0, min(1.0, volume * self.sfx_volume)))
+        except pygame.error:
+            return
+        self._last_played["preview"] = now
+
+    def stop_preview(self) -> None:
+        if not self.enabled:
+            return
+        try:
+            pygame.mixer.Channel(CH_PREVIEW).stop()
+        except pygame.error:
+            pass
+
+    # ------------------------------------------------------------------
+    # Introspection (tests, docs, diagnostics)
+    # ------------------------------------------------------------------
+    def all_sfx_names(self) -> tuple[str, ...]:
+        return tuple(sorted(synth.SFX_BUILDERS))
+
+    def all_music_names(self) -> tuple[str, ...]:
+        return tuple(sorted(synth.MUSIC_CONFIGS))
+
+    def all_ambience_names(self) -> tuple[str, ...]:
+        return tuple(sorted(synth.AMBIENCE_BUILDERS))
+
+    def local_overrides(self) -> dict[str, dict[str, str]]:
+        return available_local_files()
+
+    def voice_line_ids(self) -> tuple[str, ...]:
+        return tuple(line.id for line in VOICE_LINES)

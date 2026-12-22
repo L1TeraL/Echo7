@@ -23,11 +23,12 @@ class Bullet:
     __slots__ = (
         "pos", "vel", "friendly", "damage", "color", "radius", "life", "alive",
         "kind", "pierce", "hit_ids", "splash_radius", "direct_damage", "expired",
+        "curve",
     )
 
     def __init__(self, x, y, vx, vy, friendly=True, damage=1, color=None, radius=None,
                  life=2.4, kind="basic", pierce=0, hit_ids=None, splash_radius=0,
-                 direct_damage=None):
+                 direct_damage=None, curve=0.0):
         self.pos = pygame.Vector2(x, y)
         self.vel = pygame.Vector2(vx, vy)
         self.friendly = friendly
@@ -51,8 +52,12 @@ class Bullet:
             direct_damage = 0 if kind == "plasma" else damage
         self.direct_damage = direct_damage
         self.expired = False
+        self.curve = float(curve or 0.0)
 
     def update(self, dt: float, bounds=None) -> None:
+        if self.curve:
+            # Warped alien rounds bend smoothly along an arc (rad/s).
+            self.vel = self.vel.rotate(math.degrees(self.curve * dt))
         self.pos += self.vel * dt
         self.life -= dt
         if bounds is not None:
@@ -165,7 +170,9 @@ class Player:
                  weapon="impulse", fire_rate_mult: float = 1.0,
                  bullet_speed_mult: float = 1.0, dash_cooldown_mult: float = 1.0,
                  shield_cap: int = 2, start_shield: int = 0,
-                 arena: bool = False):
+                 arena: bool = False, speed_mult: float = 1.0,
+                 impulse_bonus: int = 0, warped_shot: bool = False,
+                 gravity_plasma: bool = False, plasma_splash_mult: float = 1.0):
         self.pos = pygame.Vector2(x, y)
         self.vel = pygame.Vector2()
         self.arena = bool(arena)
@@ -187,6 +194,10 @@ class Player:
         except (TypeError, ValueError):
             start_shield = 0
         self.shield = max(0, min(self.shield_cap, start_shield))
+        # Outcome of the most recent hit() call: "shield", "hull" or "none".
+        # Audio reads it to tell a shield absorb from a hull impact without
+        # changing the boolean return contract of hit().
+        self.last_hit_kind = "none"
         self.invuln = 0.0
         self.hit_flash = 0.0
         self.dash_t = 0.0
@@ -204,6 +215,13 @@ class Player:
         self.engine_t = 0.0
         self.afterimages: list[tuple[float, float, float, float, float]] = []
         self.after_t = 0.0
+        # Alien modification effects (all default to neutral values).
+        self.speed_mult = self._positive_mult(speed_mult)
+        self.impulse_bonus = max(0, int(impulse_bonus or 0))
+        self.warped_shot = bool(warped_shot)
+        self.gravity_plasma = bool(gravity_plasma)
+        self.plasma_splash_mult = self._positive_mult(plasma_splash_mult)
+        self._shot_counter = 0
 
     @staticmethod
     def _positive_mult(value, default: float = 1.0) -> float:
@@ -217,16 +235,19 @@ class Player:
 
     # -- verbs ---------------------------------------------------------
     def hit(self, amount: int) -> bool:
+        self.last_hit_kind = "none"
         if self.invuln > 0 or self.dash_t > 0 or not self.alive:
             return False
         if self.shield > 0:
             self.shield -= 1
             self.invuln = 0.55
             self.hit_flash = 0.25
+            self.last_hit_kind = "shield"
             return False
         self.hull -= amount
         self.invuln = S.PLAYER_INVULN_ON_HIT
         self.hit_flash = 0.35
+        self.last_hit_kind = "hull"
         if self.hull <= 0:
             self.hull = 0
             self.alive = False
@@ -289,15 +310,21 @@ class Player:
             self.pos += self.dash_dir * S.PLAYER_DASH_SPEED * dt
             ctx.fx.trail(self.pos.x - self.dash_dir.x * 6, self.pos.y - self.dash_dir.y * 6, S.CYAN_DIM, 2, 3, 0.28)
         else:
-            speed = S.PLAYER_FOCUS_SPEED if keys.get("focus") else S.PLAYER_SPEED
+            speed = (S.PLAYER_FOCUS_SPEED if keys.get("focus") else S.PLAYER_SPEED) * self.speed_mult
             self.vel = self.vel.move_towards(move * speed, 1400 * dt)
             self.pos += self.vel * dt
 
         if self.arena:
-            m = A.PLAYER_ARENA_MARGIN
-            b = A.ARENA_BOUNDS
-            self.pos.x = max(b.left + m, min(b.right - m, self.pos.x))
-            self.pos.y = max(b.top + m, min(b.bottom - m, self.pos.y))
+            cam = getattr(ctx, "arena_camera", None)
+            if cam is not None and hasattr(cam, "player_bounds"):
+                b = cam.player_bounds()
+            else:
+                m = A.PLAYER_ARENA_MARGIN
+                base = A.ARENA_BOUNDS
+                b = pygame.Rect(base.left + m, base.top + m,
+                                base.width - 2 * m, base.height - 2 * m)
+            self.pos.x = max(b.left, min(b.right, self.pos.x))
+            self.pos.y = max(b.top, min(b.bottom, self.pos.y))
         else:
             self.pos.x = max(S.PLAYER_MIN_X, min(S.PLAYER_MAX_X, self.pos.x))
             self.pos.y = max(S.PLAYER_MIN_Y, min(S.PLAYER_MAX_Y, self.pos.y))
@@ -405,6 +432,11 @@ class Player:
 
     def fire(self, ctx) -> None:
         spec = progression.weapon_spec(self.weapon)
+        if getattr(spec, "beam", False):
+            # The beam is continuous and driven by the scene while fire is
+            # held; it never spawns projectile bullets.
+            self.fire_t = 0.0
+            return
         base_cd = spec.rapid_cd if self.rapid_t > 0 else spec.cooldown
         self.fire_t = base_cd / self.fire_rate_mult
         aim = self.aim if self.aim.length_squared() > 1e-9 else pygame.Vector2(0, -1)
@@ -418,8 +450,14 @@ class Player:
         ctx.fx.muzzle(x, y, S.CYAN, aim.x, aim.y)
         shots = self.shot_pattern(spec)
         speed = spec.speed * self.bullet_speed_mult
+        self._shot_counter += 1
         for angle, lateral in shots:
             d = aim if abs(angle) < 1e-9 else aim.rotate(angle)
+            curve = 0.0
+            if self.warped_shot and spec.id not in ("plasma", "beam"):
+                # Alternating curvature + lower fire rate (negative effect)
+                # gives a readable, unstable alien trajectory.
+                curve = 1.55 if self._shot_counter % 2 else -1.55
             # Parallel lanes of the base triple-shot leave from laterally
             # shifted muzzles so the three rays never overlap at the start.
             # The shift is measured perpendicular to the aim (not to the
@@ -431,19 +469,21 @@ class Player:
             else:
                 sx, sy = x, y
             if spec.id == "plasma":
+                splash = spec.splash_radius * (self.plasma_splash_mult if self.gravity_plasma else 1.0)
                 ctx.bullets.append(
                     Bullet(
                         sx, sy, d.x * speed, d.y * speed,
                         damage=spec.damage, radius=5, life=spec.life,
-                        kind="plasma", splash_radius=spec.splash_radius,
+                        kind="plasma", splash_radius=splash,
                     )
                 )
             else:
+                dmg = spec.damage + (self.impulse_bonus if spec.id == "impulse" else 0)
                 ctx.bullets.append(
                     Bullet(
                         sx, sy, d.x * speed, d.y * speed,
-                        damage=spec.damage, pierce=spec.pierce,
-                        radius=spec.radius,
+                        damage=dmg, pierce=spec.pierce,
+                        radius=spec.radius, curve=curve,
                     )
                 )
         ctx.fx.spark(x, y, S.CYAN, 2, 40, 0.12, 1, spread=1.2,
@@ -1087,8 +1127,11 @@ class _ArenaBoss:
                                          S.CYAN, 2))
                 if hasattr(fx, "flash"):
                     fx.flash = max(getattr(fx, "flash", 0.0), 0.28)
-            if hasattr(ctx, "sfx"):
-                ctx.sfx("warning")
+            sfx = getattr(ctx, "sfx", None)
+            if callable(sfx):
+                # Invulnerability (70% / 35% HP guard) has its own crystal
+                # shimmer, distinct from phase shifts and from core exposure.
+                sfx("boss_guard", 0.55)
         return True
 
     def _tick_common(self, dt: float, ctx) -> bool:
@@ -1114,33 +1157,53 @@ class _ArenaBoss:
         """Hook for subclasses with directional shields/vulnerable points."""
         return False
 
+    # Cue used when a protective mechanism absorbs a hit; the Shepherd's
+    # rotating aperture shield overrides it with a distinct ricochet.
+    blocked_sfx = "hit"
+    open_hit_sfx = "hit_boss"
+
     def _on_blocked_hit(self, ctx, hit_pos) -> None:
         """Readable feedback when a protective mechanism absorbs a hit."""
         fx = getattr(ctx, "fx", None)
-        if fx is None:
-            return
         if hit_pos is not None:
             hx, hy = float(hit_pos[0]), float(hit_pos[1])
         else:
             hx, hy = self.pos.x, self.pos.y
-        if hasattr(fx, "spark"):
-            fx.spark(hx, hy, S.CYAN, 4, 90, 0.18, 1)
-            fx.spark(hx, hy, S.STEEL, 2, 60, 0.14, 1)
-        if hasattr(fx, "rings"):
-            fx.rings.append(Ring(hx, hy, 12, 0.16, S.CYAN, 1))
-        if hasattr(ctx, "sfx"):
-            ctx.sfx("hit", 0.4)
+        if fx is not None:
+            if hasattr(fx, "spark"):
+                fx.spark(hx, hy, S.CYAN, 4, 90, 0.18, 1)
+                fx.spark(hx, hy, S.STEEL, 2, 60, 0.14, 1)
+            if hasattr(fx, "rings"):
+                fx.rings.append(Ring(hx, hy, 12, 0.16, S.CYAN, 1))
+        sfx = getattr(ctx, "sfx", None)
+        if callable(sfx):
+            sfx(self.blocked_sfx, 0.45)
 
     def damage(self, amount: int, ctx, hit_pos=None) -> None:
-        if not self.alive or self.entering or self.invuln_t > 0.0:
+        if not self.alive or self.entering:
             return
         if not getattr(self, "targetable", True):
+            return
+        if self.invuln_t > 0.0:
+            # Invulnerable guard/phase window: dull blocked tick, never a
+            # ricochet or an open-core hit.
+            sfx = getattr(ctx, "sfx", None)
+            if callable(sfx):
+                sfx("invuln_ping", 0.32)
             return
         if hit_pos is not None and self._hit_blocked(hit_pos, ctx):
             self._on_blocked_hit(ctx, hit_pos)
             return
         self.hp -= amount
         self.flash = 0.07
+        sfx = getattr(ctx, "sfx", None)
+        if callable(sfx):
+            # Shepherd: through the aperture is a separate cue from the
+            # metallic ricochet of the closed shield arcs.
+            cue = self.open_hit_sfx
+            if self.kind == "shepherd" and getattr(self, "shield_active", False):
+                cue = "hit_boss_open"
+            sfx(cue, 0.34)
         if self.hp <= 0 and self.alive:
             self.hp = 0
             self.alive = False
@@ -1353,7 +1416,9 @@ class Harvester(_ArenaBoss):
         # Hold position for the readable telegraph.
         self.pos.update(start)
         self.sweep_count += 1
-        ctx.sfx("warning")
+        # Long rising tone for the whole telegraph (0.9-1.08 s), distinct
+        # from short enemy warnings: it audibly builds up to the arena pass.
+        ctx.sfx("harvester_sweep_charge", 0.62)
 
     def _move(self, dt: float, ctx) -> None:
         target_amp = 1.18 if self.phase == 2 else 1.0
@@ -1369,7 +1434,7 @@ class Harvester(_ArenaBoss):
             if self.sweep_warn_t <= 0.0:
                 self.move_state = "sweep"
                 self.sweep_t = 0.0
-                ctx.sfx("dash")
+                ctx.sfx("harvester_sweep_pass", 0.55)
             return
         if self.move_state == "sweep":
             self.sweep_t += dt
@@ -1390,6 +1455,8 @@ class Harvester(_ArenaBoss):
                 self.sweep_recover_t = self.sweep_recover_duration
                 ctx.fx.rings.append(Ring(self.pos.x, self.pos.y, 44, 0.35, S.AMBER, 2))
                 ctx.fx.shake.add(0.12)
+                # Exposed core after the pass: vulnerability cue.
+                ctx.sfx("core_open", 0.55)
             return
         if self.move_state == "sweep_recover":
             self.pos.update(self.sweep_end)
@@ -1576,6 +1643,7 @@ class Shepherd(_ArenaBoss):
     shards = 3
     bonus_score = 300
     shift_time = 0.8
+    blocked_sfx = "shield_ricochet"
 
     def __init__(self):
         self._setup()
@@ -1700,7 +1768,8 @@ class Shepherd(_ArenaBoss):
         self.telegraph_kind = None
         self.telegraph_t = 0.0
         self.spiral_t = 0.0
-        ctx.sfx("warning")
+        # Teleport beat 1/3: compression (0.30 s shrink).
+        ctx.sfx("shepherd_tp_compress", 0.58)
 
     def _pick_teleport_spot(self, ctx) -> tuple[pygame.Vector2, float]:
         """Choose an orbit centre far from the player inside the boss zone.
@@ -1776,7 +1845,8 @@ class Shepherd(_ArenaBoss):
                 _clamp_actor_pos(self.pos, self.radius * 0.6, A.SHEPHERD_BOUNDS)
                 self.teleport_state = "gone"
                 self.teleport_t = self.teleport_gone
-                ctx.sfx("dash")
+                # Teleport beat 2/3: disappearance snip (0.16 s absence).
+                ctx.sfx("shepherd_tp_vanish", 0.58)
             return True
         # "gone" — brief absence, then visible burst at the new location.
         if self.teleport_t <= 0.0:
@@ -1788,7 +1858,8 @@ class Shepherd(_ArenaBoss):
             ctx.fx.spark(self.pos.x, self.pos.y, S.CYAN, 6, 90, 0.22, 1)
             ctx.fx.impact(self.pos.x, self.pos.y, S.MAGENTA, 0.7, 0.04)
             self.attack_t = max(self.attack_t, 0.45)
-            ctx.sfx("boss_laser", 0.35)
+            # Teleport beat 3/3: return pop at the new position.
+            ctx.sfx("shepherd_tp_return", 0.58)
         return True
 
     def _hit_blocked(self, hit_pos, ctx=None) -> bool:
@@ -1876,7 +1947,9 @@ class Shepherd(_ArenaBoss):
                         damage=14, color=col, tracking=True,
                     )
             self.ray_glow_t = 0.9
-            ctx.sfx("boss_laser")
+            # Ray charge rises for the 0.9 s warning; the beam itself fires
+            # with its own cue when RayHazard crosses from warn to active.
+            ctx.sfx("shepherd_ray_charge", 0.62)
         elif kind == "spiral":
             self.spiral_t = 1.55 if self.phase == 3 else 1.45
             self.spiral_spawn_t = 0.0
@@ -2085,6 +2158,7 @@ class Herder(_ArenaBoss):
                 if self.phase == 2 and not self.dash_followup_done and not was_lunge:
                     self.dash_followup_done = True
                     self._start_dash_warn(ctx, 0.60)
+                    ctx.sfx("herder_dash_warn", 0.58)
             return
         if self._tick_telegraph(dt, ctx):
             return
@@ -2115,6 +2189,8 @@ class Herder(_ArenaBoss):
                 # Small landing burst sells the abrupt stop.
                 ctx.fx.rings.append(Ring(self.pos.x, self.pos.y, 20, 0.24,
                                          S.AMBER if self.dash_mode == "lunge" else S.RED, 1))
+                # Recovery exposes the core: its own vulnerability cue.
+                ctx.sfx("core_open", 0.55)
         elif self.dash_state in ("idle", "recover", "warn"):
             # Smoothly rejoin the orbit after a dash (no teleportation).
             if self.dash_offset.length_squared() > 0.01 and self.dash_state != "warn":
@@ -2161,7 +2237,8 @@ class Herder(_ArenaBoss):
         if self.phase == 2:
             duration *= 0.9
         self._start_dash_warn(ctx, duration, mode="lunge")
-        ctx.sfx("warning")
+        # Short sharp signal before the lunge (0.48 s / 0.43 s in phase 2).
+        ctx.sfx("herder_lunge_warn", 0.62)
 
     @property
     def lunge_ready(self) -> bool:
@@ -2180,7 +2257,7 @@ class Herder(_ArenaBoss):
             self.dash_followup_done = self.phase != 2
             self.dash_mode = "dash"
             self._start_dash_warn(ctx, 0.60 if self.phase == 2 else 0.75)
-            ctx.sfx("warning")
+            ctx.sfx("herder_dash_warn", 0.58)
             return
         if kind == "lunge":
             self._start_lunge_warn(ctx)
@@ -2198,7 +2275,7 @@ class Herder(_ArenaBoss):
             self.dash_followup_done = self.phase != 2
             self.dash_mode = "dash"
             self._start_dash_warn(ctx, 0.60 if self.phase == 2 else 0.75)
-            ctx.sfx("warning")
+            ctx.sfx("herder_dash_warn", 0.58)
             return
         if kind == "lunge":
             self._start_lunge_warn(ctx)
@@ -2379,11 +2456,20 @@ class BeamHazard:
         return self.t >= self.warn
 
     def update(self, dt, ctx):
+        was = self.t
         self.t += dt
+        if was < self.warn <= self.t:
+            sfx = getattr(ctx, "sfx", None)
+            if callable(sfx):
+                sfx("ray_fire", 0.55)
         if self.is_active and not self.damage_dealt:
             if abs(ctx.player.pos.x - self.x) < self.width / 2 + 4 and ctx.player.pos.y > 0:
                 if ctx.player.hit(12):
                     ctx.on_player_hit()
+                elif getattr(ctx.player, "last_hit_kind", "") == "shield":
+                    sfx = getattr(ctx, "sfx", None)
+                    if callable(sfx):
+                        sfx("hit_shield", 0.45)
                 self.damage_dealt = True
         if self.t > self.warn + self.active_t:
             self.alive = False
@@ -2464,7 +2550,13 @@ class RayHazard:
                 diff = (target - self.angle + math.pi) % math.tau - math.pi
                 step = self.max_turn * dt
                 self.angle += max(-step, min(step, diff))
+        was = self.t
         self.t += dt
+        if was < self.warn <= self.t:
+            # The beam becomes dangerous exactly now: fire cue after charge.
+            sfx = getattr(ctx, "sfx", None)
+            if callable(sfx):
+                sfx("ray_fire", 0.55)
         if self.is_active and not self.damage_dealt:
             p = ctx.player.pos
             start = self.pos
@@ -2479,6 +2571,10 @@ class RayHazard:
                 if ctx.player.hit(self.damage):
                     if hasattr(ctx, "on_player_hit"):
                         ctx.on_player_hit()
+                elif getattr(ctx.player, "last_hit_kind", "") == "shield":
+                    sfx = getattr(ctx, "sfx", None)
+                    if callable(sfx):
+                        sfx("hit_shield", 0.45)
         if self.t > self.warn + self.active_t:
             self.alive = False
 
