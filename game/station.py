@@ -2105,20 +2105,30 @@ class DayShiftScene(Scene):
             dim = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
             dim.fill((*S.VOID, 190))
             surf.blit(dim, (0, 0))
-        box = pygame.Rect(48, 98, S.WIDTH - 96, 136)
+        effects = getattr(self._sd, "CHOICE_EFFECTS", {}).get(self.day, {})
+        # Only the day-one pilot has mechanical effects. Make both visible at
+        # once, rather than hiding the cost/benefit behind the selected option.
+        box = pygame.Rect(48, 85, S.WIDTH - 96, 174) if effects else pygame.Rect(48, 98, S.WIDTH - 96, 136)
         panel = pygame.Surface(box.size, pygame.SRCALPHA)
         panel.fill((*S.DEEP, 230))
         surf.blit(panel, box.topleft)
         pygame.draw.rect(surf, S.AMBER, box, 1)
         font.draw(surf, self._sd.CHOICE_PROMPTS[self.day], box.centerx, box.y + 10, S.AMBER, 1, "center", shadow=S.INK)
         options = self._sd.DAY_CHOICES[self.day]
-        for i, (_key, label) in enumerate(options):
-            y = box.y + 34 + i * 20
-            color = S.WHITE if i == self.choice_index else S.STEEL_MID
-            if i == self.choice_index:
+        for i, (key, label) in enumerate(options):
+            selected = i == self.choice_index
+            y = box.y + 34 + i * (43 if effects else 20)
+            if effects and selected:
+                row = pygame.Rect(box.x + 12, y - 5, box.width - 24, 33)
+                pygame.draw.rect(surf, S.CYAN_DARK, row)
+                pygame.draw.rect(surf, S.CYAN_DIM, row, 1)
+            if selected:
                 font.draw(surf, "▸", box.x + 18, y, S.AMBER, 1)
-            font.draw(surf, label, box.centerx, y, color, 1, "center", shadow=S.INK)
-        font.draw(surf, f"ИСКРЫ ЗА СМЕНУ: {self.sparks}", box.centerx, box.y + 82,
+            font.draw(surf, label, box.centerx, y, S.WHITE if selected else S.STEEL_MID, 1, "center", shadow=S.INK)
+            if effects.get(key):
+                font.draw(surf, effects[key], box.centerx, y + 16,
+                          S.CYAN if selected else S.HUD_MUTED, 1, "center", shadow=S.INK)
+        font.draw(surf, f"ИСКРЫ ЗА СМЕНУ: {self.sparks}", box.centerx, box.y + (124 if effects else 82),
                   S.AMBER, 1, "center", shadow=S.INK)
         font.draw(surf, "СТРЕЛКИ — ВЫБОР   E — ПОДТВЕРДИТЬ   B — МАСТЕРСКАЯ",
                   box.centerx, box.bottom - 14, S.HUD_MUTED, 1, "center")

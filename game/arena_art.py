@@ -62,6 +62,56 @@ def _bayer(x: int, y: int) -> float:
     return (_BAYER4[int(y) & 3][int(x) & 3] + 0.5) / 16.0
 
 
+def _distant_arena_landmark(surf: pygame.Surface, seed: int) -> None:
+    """Quiet, asymmetric silhouettes establish scale without occupying combat.
+
+    Watch arenas get distinct material families.  The edge is intentionally
+    open (never a complete circle), the fill very dark, and the rim is far
+    dimmer than projectiles or warning markers.
+    """
+    # Chapter 1 arena seeds follow 100 + watch*17; chapter 2 uses 400 + watch*19.
+    if seed == 100 + 4 * 17:
+        body, rim, seam = (14, 14, 22), (54, 43, 32), (33, 27, 24)
+    elif seed == 100 + 9 * 17:
+        body, rim, seam = (9, 17, 26), (31, 51, 65), (22, 33, 44)
+    elif seed == 100 + 12 * 17:
+        body, rim, seam = (17, 10, 25), (45, 28, 51), (34, 20, 42)
+    elif seed >= 400:
+        family = (seed // 19) % 3
+        body, rim, seam = (
+            ((12, 12, 24), (35, 38, 57), (22, 25, 39)),
+            ((19, 10, 25), (51, 27, 53), (34, 20, 42)),
+            ((9, 17, 24), (29, 47, 56), (19, 31, 40)),
+        )[family]
+    else:
+        body, rim, seam = (11, 12, 21), (33, 39, 50), (23, 28, 40)
+
+    # Crescent of a far satellite or dark world; only a sliver of its disc is
+    # visible on the left.  The rightmost 80% of the arena remains unpainted.
+    cx, cy = -120, 236 + seed % 37
+    r = 190
+    pygame.draw.circle(surf, body, (cx, cy), r)
+    rect = pygame.Rect(cx - r, cy - r, 2 * r, 2 * r)
+    pygame.draw.arc(surf, rim, rect, -0.75, 0.72, 2)
+    pygame.draw.arc(surf, seam, rect.inflate(-10, -10), -0.59, 0.55, 2)
+    for k in range(3):
+        yy = cy - 36 + k * 42
+        pygame.draw.lines(surf, seam, False, [(0, yy - 15), (22, yy - 7), (38, yy)], 1)
+
+    # Damaged orbital framework, similarly cropped at right, visible through
+    # its weak metallic edges rather than navigational/telegraph markings.
+    x, y = S.WIDTH - 32, 255 - seed % 25
+    pygame.draw.polygon(surf, body, [(x, y + 34), (x + 18, y - 28),
+                                    (S.WIDTH + 24, y - 47), (S.WIDTH + 24, y + 44)])
+    pygame.draw.lines(surf, seam, False,
+                      [(x, y + 34), (x + 18, y - 28), (S.WIDTH + 7, y - 40)], 3)
+    pygame.draw.lines(surf, rim, False,
+                      [(x + 3, y + 27), (x + 19, y - 24), (S.WIDTH + 7, y - 33)], 1)
+    for k in range(3):
+        pygame.draw.line(surf, seam, (x + 14 + k * 5, y + 10 - k * 11),
+                         (S.WIDTH + 4, y + 4 - k * 11), 1)
+
+
 @lru_cache(maxsize=32)
 def _nebula_surface(seed: int) -> pygame.Surface:
     """Pixel-sculpted deep-space nebula (160x90 nearest-upscaled to canvas).
@@ -162,6 +212,7 @@ def build_arena_backdrop(seed: int = 0) -> pygame.Surface:
     # The nebula layer already carries its own deep vertical gradient; blit
     # it opaque so the arena stays in the dark-space luminance budget.
     surf.blit(neb, (0, 0))
+    _distant_arena_landmark(surf, seed)
     # Sparse dark dust grain (very low contrast, avoids a flat gradient).
     for _ in range(70):
         x = rng.randrange(S.WIDTH)

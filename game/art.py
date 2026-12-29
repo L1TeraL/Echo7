@@ -2140,7 +2140,7 @@ def build_hero_planet(radius: int = 46) -> pygame.Surface:
 
 
 def build_colony(width: int | None = None, cx: int | None = None,
-                 extra_h: int = 0) -> pygame.Surface:
+                 extra_h: int = 0, *, beacon_on: bool = True) -> pygame.Surface:
     """Silhouette of the colony at the bottom edge, with lights, domes and
     a lit docking gantry.  All landmarks scale with the canvas width so the
     skyline keeps its old proportions at 640x360.
@@ -2228,14 +2228,15 @@ def build_colony(width: int | None = None, cx: int | None = None,
         if ax in (120, 326, 32, 372):
             pygame.draw.line(surf, S.STEEL_DARK, (x0 - 2, ground - 5), (x0, ground - 7), 1)
     # beacon tower (centre of the safe canvas) with buttresses and core
-    tower = [(cx - 11, ground), (cx - 8, 0), (cx + 8, 0), (cx + 11, ground)]
-    pygame.draw.polygon(surf, S.VOID, tower)
-    pygame.draw.line(surf, S.STEEL_DARK, (cx - 8, 1), (cx - 11, ground - 1), 1)
-    pygame.draw.line(surf, S.STEEL_DARK, (cx + 8, 1), (cx + 11, ground - 1), 1)
-    pygame.draw.rect(surf, S.STEEL_MID, (cx - 4, 0, 8, 6))
-    pygame.draw.rect(surf, S.AMBER, (cx - 1, 0, 2, 2))
-    for ty in (sr(6), sr(11), sr(15)):
-        pygame.draw.line(surf, S.STEEL_DARK, (cx - 5, ty), (cx + 5, ty), 1)
+    if beacon_on:
+        tower = [(cx - 11, ground), (cx - 8, 0), (cx + 8, 0), (cx + 11, ground)]
+        pygame.draw.polygon(surf, S.VOID, tower)
+        pygame.draw.line(surf, S.STEEL_DARK, (cx - 8, 1), (cx - 11, ground - 1), 1)
+        pygame.draw.line(surf, S.STEEL_DARK, (cx + 8, 1), (cx + 11, ground - 1), 1)
+        pygame.draw.rect(surf, S.STEEL_MID, (cx - 4, 0, 8, 6))
+        pygame.draw.rect(surf, S.AMBER, (cx - 1, 0, 2, 2))
+        for ty in (sr(6), sr(11), sr(15)):
+            pygame.draw.line(surf, S.STEEL_DARK, (cx - 5, ty), (cx + 5, ty), 1)
     # docking gantry arm
     pygame.draw.line(surf, S.STEEL_DARK, (px(304), ground - sr(13)), (px(322), ground - sr(13)), 2)
     pygame.draw.line(surf, S.STEEL_DARK, (px(318), ground - sr(13)), (px(318), ground - sr(5)), 1)
@@ -2262,6 +2263,52 @@ def build_colony(width: int | None = None, cx: int | None = None,
         for lx in range(first, width, step):
             if 0 <= lx < width:
                 surf.set_at((lx, ground), S.AMBER)
+    return surf
+
+@lru_cache(maxsize=24)
+def build_watch_landmarks(index: int, fw: int = S.WIDTH, fh: int = S.HEIGHT,
+                          ox: int = 0, oy: int = 0) -> pygame.Surface:
+    """Distant landmarks, not collidable scenery: large edge-clipped silhouettes.
+
+    Their tones deliberately stay beneath the active meteor/ship palette.
+    Progress through the first chapter changes the silhouette and material,
+    but the central firefight is always clear.  Pre-rendered once per frame.
+    """
+    surf = _new(fw, fh)
+    act = min(2, max(0, (index - 1) // 4))
+    cx = ox - 90
+    cy = oy + 236
+    r = 180
+    body = ((12, 17, 29, 160), (10, 21, 33, 166), (24, 13, 30, 165))[act]
+    rim = ((65, 50, 37, 135), (42, 75, 88, 125), (72, 39, 68, 128))[act]
+    pygame.draw.circle(surf, body, (cx, cy), r)
+    # Lit limb only; no full circle or glow that could look like a hitbox.
+    limb = pygame.Rect(cx - r, cy - r, 2 * r, 2 * r)
+    pygame.draw.arc(surf, rim, limb, -0.85, 0.88, 2)
+    pygame.draw.arc(surf, (*rim[:3], 65), limb.inflate(-8, -8), -0.64, 0.71, 3)
+    if act == 0:
+        # Ruins of a human observation gantry, cropped by the lower left limb.
+        x, y = ox + 24, oy + 282
+        pygame.draw.lines(surf, (26, 29, 39, 225), False,
+                          [(x - 30, y), (x, y - 64), (x + 25, y - 58), (x + 54, y)], 6)
+        pygame.draw.lines(surf, (70, 56, 44, 120), False,
+                          [(x - 25, y), (x + 1, y - 63), (x + 25, y - 57), (x + 52, y)], 1)
+        for k in range(3):
+            pygame.draw.line(surf, (48, 41, 39, 130),
+                             (x - 13 + k * 5, y - 14 - 14 * k),
+                             (x + 43 - k * 7, y - 14 - 14 * k), 2)
+    elif act == 1:
+        # Long angular fissures signify an ice-covered outpost in the distance.
+        for k in range(3):
+            x, y = ox + 17 + k * 18, oy + 167 + k * 30
+            pygame.draw.lines(surf, (45, 70, 83, 125), False,
+                              [(x - 42, y - 9), (x - 14, y + 3), (x + 2, y - 4), (x + 20, y + 5)], 1)
+    else:
+        # Through the late watches, a fractured, violet arc looms behind us.
+        for k in range(5):
+            x, y = ox + 42 - k * 14, oy + 204 + k * 25
+            pygame.draw.lines(surf, (54, 28, 54, 150), False,
+                              [(x, y - 11), (x + 10, y + 4), (x + 4, y + 17)], 2)
     return surf
 
 def build_orbital_station(accent: tuple[int, int, int] = S.CYAN) -> pygame.Surface:

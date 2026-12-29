@@ -12,6 +12,7 @@ from . import art
 from . import campaign
 from . import cutscene_art
 from . import environment
+from . import echo_choice
 from . import font
 from . import frame as F
 from . import progression
@@ -290,6 +291,7 @@ def draw_background(surf, sky, planet, colony, beam, t, planet_x=602, planet_y=1
     """Draw the shared night backdrop; ``planet_x/planet_y`` are the centre."""
     surf.blit(sky, (0, 0))
     if env is not None:
+        surf.blit(art.build_watch_landmarks(env.index), (0, 0))
         env.draw_back(surf, t, env_parallax)
     if relay is not None:
         art.draw_orbital_station(surf, relay, int(relay_x), int(relay_y), t, relay_accent)
@@ -330,11 +332,15 @@ class Scene:
 # ---------------------------------------------------------------------------
 
 class TitleScene(Scene):
+    # Keep the story's bright shaft and large planet outside the title column.
+    BEACON_X = 94
+    PLANET_X = 600
+
     def __init__(self, app):
         super().__init__(app)
         self.sky = art.dim_sprite(art.build_sky(S.NEBULA_A, seed=5, watch=True), 0.92)
         self.planet = art.dim_sprite(art.build_hero_planet(58), 0.88)
-        self.colony = art.build_colony()
+        self.colony = art.build_colony(beacon_on=False)
         self.beacon = art.build_beacon_tower()
         self.stars = Starfield(seed=7, density=0.9)
         # Title is a still night scene: no comets that could read as shots.
@@ -526,7 +532,8 @@ class TitleScene(Scene):
             cache["sky"] = art.dim_sprite(
                 art.build_sky_ext(S.NEBULA_A, seed=5, watch=True,
                                   fw=fw, fh=fh, ox=ox, oy=oy), 0.92)
-            cache["colony"] = art.build_colony(width=fw, cx=fw // 2, extra_h=extra_h)
+            cache["colony"] = art.build_colony(width=fw, cx=fw // 2, extra_h=extra_h,
+                                               beacon_on=False)
         return cache
 
     def _modal_open(self) -> bool:
@@ -535,12 +542,15 @@ class TitleScene(Scene):
     def _draw_title_ui(self, surf: pygame.Surface, with_band: bool = True) -> None:
         art.draw_title_logo(surf, self.t, S.WIDTH / 2)
         font.draw(surf, "ПОСЛЕДНИЙ СВЕТ", S.WIDTH / 2, 110, S.WHITE, 2, "center", shadow=S.INK)
-        font.draw(surf, "МАЯК ГОРИТ, ПОКА МЫ ПОМНИМ", S.WIDTH / 2, 136, S.STEEL, 1,
+        font.draw(surf, "МАЯК ГОРИТ, ПОКА МЫ ПОМНИМ", S.WIDTH / 2, 136, S.HUD_MUTED, 1,
                   "center", shadow=S.INK)
+        pygame.draw.line(surf, S.AMBER_DIM, (S.WIDTH // 2 - 38, 153), (S.WIDTH // 2 + 38, 153), 1)
+        surf.fill(S.AMBER_HOT, (S.WIDTH // 2 - 3, 153, 7, 1))
 
         # menu
         top = 172
-        panel(surf, (S.WIDTH // 2 - 112, top - 8, 224, len(self.options) * 19 + 14), 120, S.CYAN_DARK)
+        chamfer_panel(surf, (S.WIDTH // 2 - 112, top - 8, 224, len(self.options) * 19 + 14),
+                      S.VOID, 190, S.CYAN_DARK, 4, S.AMBER_DIM)
         for i, opt in enumerate(self.options):
             sel = i == self.selected
             y = top + i * 19
@@ -572,15 +582,15 @@ class TitleScene(Scene):
         ox, oy = origin
         ext = self._title_ext((fw, fh, ox, oy))
         frame.blit(ext["sky"], (0, 0))
-        art.blit_glow(frame, fw / 2, oy + S.HEIGHT - 34, 200, S.AMBER, 14)
+        art.blit_glow(frame, ox + self.BEACON_X, oy + S.HEIGHT - 34, 200, S.AMBER, 14)
         self.stars.draw(frame, self.t, frame=(fw, fh))
         for m in self.meteors:
             trail = [[p[0] + ox, p[1] + oy, p[2]] for p in m["trail"]]
             art.draw_fast_meteor(frame, trail, m["ttl"], m["alive"])
-        art.blit_planet(frame, self.planet, ox + 522, oy + 98)
+        art.blit_planet(frame, self.planet, ox + self.PLANET_X, oy + 90)
         frame.blit(ext["colony"], (0, oy + S.HEIGHT - self.colony.get_height()))
         art.draw_docked_ship(frame, ox + 448, oy + 330, self.t)
-        art.draw_beacon(frame, self.t, ox + S.WIDTH / 2, oy + S.HEIGHT - 4, self.beacon)
+        art.draw_beacon(frame, self.t, ox + self.BEACON_X, oy + S.HEIGHT - 4, self.beacon)
         art.draw_foreground_ext(frame, self.t, fw, fh, ox, oy, alpha_scale=0.95)
         # bottom stats band continuing smoothly to the frame's bottom edge
         band_h = 46
@@ -611,14 +621,14 @@ class TitleScene(Scene):
         # Pitch-dark beacon scene, cutscene style: the sky is almost black,
         # the colony is a silhouette and the lighthouse is the only light.
         surf.blit(self.sky, (0, 0))
-        art.blit_glow(surf, S.WIDTH / 2, S.HEIGHT - 34, 200, S.AMBER, 14)
+        art.blit_glow(surf, self.BEACON_X, S.HEIGHT - 34, 200, S.AMBER, 14)
         self.stars.draw(surf, self.t)
         for m in self.meteors:
             art.draw_fast_meteor(surf, m["trail"], m["ttl"], m["alive"])
-        art.blit_planet(surf, self.planet, 522, 98)
+        art.blit_planet(surf, self.planet, self.PLANET_X, 90)
         surf.blit(self.colony, (0, S.HEIGHT - self.colony.get_height()))
         art.draw_docked_ship(surf, 448, 330, self.t)
-        art.draw_beacon(surf, self.t, S.WIDTH / 2, S.HEIGHT - 4, self.beacon)
+        art.draw_beacon(surf, self.t, self.BEACON_X, S.HEIGHT - 4, self.beacon)
         art.draw_foreground(surf, self.t, alpha_scale=0.95)
 
         self._draw_title_ui(surf, with_band=True)
@@ -1404,7 +1414,8 @@ class PlayScene(Scene):
         radio_cues.sort(key=lambda cue: cue[0])
         self.radio_cues = radio_cues
         self.radio_cue_index = 0
-        self.colony_max = level.colony_hull
+        self.echo_effect = echo_choice.watch_effect(app.progress, level.index)
+        self.colony_max = level.colony_hull + self.echo_effect.colony_bonus
         self.colony_hull = self.colony_max
         self.score = 0
         self.shards = 0
@@ -2766,6 +2777,7 @@ class PlayScene(Scene):
         fw, fh, ox, oy = ctx
         ext = self._vertical_ext(ctx)
         frame.blit(ext["vsky"], (0, 0))
+        frame.blit(art.build_watch_landmarks(self.level.index, fw, fh, ox, oy), (0, 0))
         parallax = (self.player.pos.x - S.WIDTH / 2)
         self.env.draw_back_ext(frame, self.t, parallax, fw, fh, ox, oy)
         relay_x = 350 + (self.level.index * 23) % 48 - parallax * 0.018 + math.sin(self.t * 0.23) * 4
@@ -3124,6 +3136,9 @@ class PlayScene(Scene):
         arena_mode = self.arena_active
         font.draw(surf, "КОЛОНИЯ", 8, 21,
                   S.STEEL_MID if arena_mode else S.HUD_MUTED, 1)
+        if self.echo_effect.colony_bonus and not arena_mode:
+            font.draw(surf, self.echo_effect.hud_label, 116, 21, S.AMBER_HOT, 1,
+                      "right", shadow=S.INK)
         cr = self.colony_hull / self.colony_max
         if arena_mode:
             ccol = S.STEEL_DARK
@@ -3178,6 +3193,22 @@ class PlayScene(Scene):
         font.draw(surf, shard_label, sx, 14, S.HUD_MAGENTA, 1, shadow=S.INK)
         font.draw(surf, spark_label, sx + font.text_width(shard_label, 1) + gap, 14,
                   S.AMBER, 1, shadow=S.INK)
+
+        if self.state == "play" and not arena_mode and not self.debug_no_spawn and self.echo_effect.sensor_lead:
+            alerts = echo_choice.sensor_alerts(self.echo_effect, self.spawner, len(self.enemies))
+            yy = 47 if self.boss is not None else 24
+            font.draw(surf, "СЕНСОРЫ", cx, yy, S.CYAN, 1, "center", shadow=S.INK)
+            # Short-lived advance warnings are drawn as text plus a progress LED;
+            # color is supplementary, so they remain recognizable without color.
+            for i, alert in enumerate(alerts):
+                ax = cx + (2 * i - len(alerts) + 1) * 51
+                warning = S.HUD_RED if alert.urgency >= 0.55 else S.AMBER_HOT
+                chamfer_panel(surf, (ax - 46, yy + 10, 92, 15), S.VOID, 216,
+                              S.CYAN_DARK, 2, warning)
+                font.draw(surf, f"{alert.label} {alert.eta:.1f}С", ax, yy + 13, warning,
+                          1, "center", shadow=S.INK)
+                bar(surf, ax - 39, yy + 22, 78, 1, 1 - alert.eta / self.echo_effect.sensor_lead,
+                    warning, S.CYAN_DARK)
 
         # boss bar on its own dark plate so the beacon beam never washes it out
         if self.boss is not None:

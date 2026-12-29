@@ -41,6 +41,15 @@ THEMES = {
     },
 }
 
+# First shift: each room has a material, not just a colored ambient light.
+# Applied only to the original first shift (chapter 2 borrows theme number 1).
+_LAST_LIGHT_DAY_ONE = {
+    "a": ((49, 39, 38), (76, 62, 53), S.AMBER),       # cargo / worn steel
+    "b": ((25, 45, 59), (49, 68, 84), S.CYAN),       # solar / cool glass
+    "c": ((53, 38, 40), (86, 62, 53), S.AMBER_HOT), # generator / heat
+    "d": ((32, 46, 51), (58, 76, 76), S.CYAN),       # bridge / control deck
+}
+
 
 def _hash(x: int, y: int, seed: int = 0) -> int:
     return (x * 374761393 + y * 668265263 + seed * 1442695041) & 0xFFFFFFFF
@@ -111,12 +120,17 @@ def build_map(rooms: dict[str, pygame.Rect], doors: list[tuple[str, str, pygame.
         x, y = rng.randrange(width), rng.randrange(height)
         surf.set_at((x, y), S.STAR_DIM if rng.random() < 0.7 else S.STAR)
 
+    first_shift = day == 1 and story_day in (None, 1)
     for room_id, rect in rooms.items():
-        floor, wall, accent = _theme(day, room_id)
+        floor, wall, accent = (_LAST_LIGHT_DAY_ONE[room_id]
+                               if first_shift and room_id in _LAST_LIGHT_DAY_ONE
+                               else _theme(day, room_id))
         pygame.draw.rect(surf, wall, rect)
         inner = rect.inflate(-WALL * 2, -WALL * 2)
         pygame.draw.rect(surf, floor, inner)
         _floor_detail(surf, inner, floor, accent, day, room_id)
+        if first_shift:
+            _first_shift_landmarks(surf, inner, room_id, floor, accent)
         _wall_detail(surf, rect, inner, wall, accent, day, room_id)
         _static_props(surf, inner, day, room_id, accent)
 
@@ -127,6 +141,41 @@ def build_map(rooms: dict[str, pygame.Rect], doors: list[tuple[str, str, pygame.
         _story_decals(surf, rooms, int(story_day))
 
     return surf
+
+
+def _first_shift_landmarks(surf: pygame.Surface, inner: pygame.Rect,
+                           room_id: str, floor, accent) -> None:
+    """Engraved signage and painted infrastructure, never collision or tasks."""
+    if room_id == "b":
+        # The three solar arrays are linked by a single floor service bus.
+        # Low-contrast and grounded, so task cues remain dominant.
+        yy = inner.y + 179
+        bus_col = (52, 74, 84)
+        bus_dark = (21, 33, 40)
+        pygame.draw.rect(surf, bus_dark, (inner.x + 37, yy, inner.width - 74, 15))
+        pygame.draw.line(surf, bus_col, (inner.x + 37, yy), (inner.right - 37, yy), 1)
+        pygame.draw.line(surf, bus_col, (inner.x + 37, yy + 14), (inner.right - 37, yy + 14), 1)
+        for i, cx in enumerate((127, 267, 407), start=1):
+            if not inner.x + 20 <= cx <= inner.right - 20:
+                continue
+            pygame.draw.rect(surf, bus_col, (cx - 2, yy - 14, 4, 17))
+            pygame.draw.line(surf, (78, 89, 84), (cx, yy - 14), (cx, yy + 2), 1)
+            font.draw(surf, f"МАССИВ {i:02d}", cx, yy + 4, (98, 109, 108), 1, "center")
+        # Rows of recessed, treaded metal under foot distinguish the solar
+        # room from cargo asphalt and the control deck.
+        for cx in range(inner.x + 47, inner.right - 38, 56):
+            pygame.draw.rect(surf, (30, 43, 48), (cx, yy + 24, 27, 13))
+            for dx in range(3, 25, 5):
+                pygame.draw.line(surf, (49, 61, 65), (cx + dx, yy + 26), (cx + dx - 2, yy + 34), 1)
+    else:
+        # A painted sector identifier connects rooms to the map without
+        # implying a new interactive object.
+        label = {"a": "A / ГРУЗОВОЙ", "c": "C / ЭНЕРГИЯ", "d": "D / МОСТИК"}.get(room_id)
+        if label:
+            x, y = inner.x + 28, inner.y + 48
+            ink = _shade(floor, 23)
+            font.draw(surf, label, x, y, ink, 2)
+            pygame.draw.line(surf, ink, (x, y + 20), (x + 84, y + 20), 1)
 
 
 def _story_decals(surf: pygame.Surface, rooms: dict[str, pygame.Rect], story_day: int) -> None:
@@ -816,6 +865,12 @@ def draw_solar_panel(surf, x: float, y: float, clean: float, t: float, active: b
     if clean >= 0.999:
         p.glow(S.CYAN, x, y, 28, 35)
         p.rect(S.CYAN, frame.inflate(2, 2), 1)
+        # Cyan denotes a live system; a green check has one meaning everywhere:
+        # completed/recovered.  Shape, not hue alone, conveys completion.
+        p.line(S.HUD_GREEN, (frame.right - 12, frame.bottom - 6),
+               (frame.right - 9, frame.bottom - 3), 2)
+        p.line(S.HUD_GREEN, (frame.right - 9, frame.bottom - 3),
+               (frame.right - 4, frame.bottom - 10), 2)
         if int(t * 4) % 2 == 0:
             p.fill(S.WHITE, (frame.right - 5, frame.y + 3, 2, 2))
     elif active:

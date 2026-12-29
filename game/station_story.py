@@ -10,6 +10,7 @@ font, so the station never feels like a different game.
 from __future__ import annotations
 
 from .story import SOVA, SOYKA, SHEPHERD, _l
+from .echo_choice import DAY_ONE_EFFECTS
 
 
 # Which watch is followed by which day, and which watch a day leads into.
@@ -146,6 +147,10 @@ DAY_CHOICES = {
     2: [("registry", "РЕЕСТР КОЛОНИИ"), ("personal", "ЛИЧНЫЕ ФАЙЛЫ")],
     3: [("beacon", "МАЯК"), ("archive", "АРХИВ")],
 }
+
+# Reveal the mechanical consequence before the player confirms the choice.
+# Other station decisions keep their original, narrative-only treatment.
+CHOICE_EFFECTS = {1: {key: effect.description for key, effect in DAY_ONE_EFFECTS.items()}}
 
 CHOICE_LINES = {
     1: {
