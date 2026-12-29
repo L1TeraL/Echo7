@@ -530,10 +530,12 @@ def test_f2_test_runs_do_not_bank_sparks(app) -> None:
     app.finish_watch(scene)
     assert app.progress["sparks"] == 40
 
-    # A normal start clears the test marker again.
-    app.test_run = True
+    # Transitions remain isolated until practice explicitly ends.
     app.start_watch(1, intro=False)
+    assert app.test_run is True
+    app.quit_to_menu()
     assert app.test_run is False
+    assert app.progress["sparks"] == 40
 
 
 def test_new_game_confirmation_cancel_and_reset(app) -> None:

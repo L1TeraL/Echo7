@@ -83,9 +83,7 @@ class LevelSelectScene(scenes.Scene):
         kind, index, _label = self.entries[self.selected]
         app = self.app
         app.audio.play("ui_confirm")
-        app.reset_run()
-        # Runs started from the test selector never bank sparks.
-        app.test_run = True
+        app.begin_test_run()
         if kind == "watch":
             app.current_watch = index
             app.stats.watch = index

@@ -91,7 +91,7 @@ def test_watch_completion_builds_summary_and_never_serializes_it(app) -> None:
     with open(save_path, "r", encoding="utf-8") as fh:
         raw = json.load(fh)
     assert "last_watch_summary" not in raw
-    assert save_mod.load(save_path)["version"] == 5
+    assert save_mod.load(save_path)["version"] == save_mod.SAVE_VERSION == 6
     assert "last_watch_summary" not in save_mod.DEFAULTS
 
     # Continue does not bank the sparks a second time.

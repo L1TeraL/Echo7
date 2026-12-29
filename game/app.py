@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import math
 import os
 import random
@@ -217,6 +218,9 @@ class App:
         self.last_boss_cleared = False
         self.current_watch = 1
         self.test_run = False
+        self._campaign_profile = None
+        self._simulation_accumulator = 0.0
+        self._input_focused = True
         self.held: set[int] = set()
         self.running = True
         self.fade = 0.0
@@ -407,10 +411,10 @@ class App:
     # ------------------------------------------------------------------
     def run(self, max_frames: int | None = None) -> None:
         while self.running:
-            dt = min(1 / 30, self.clock.tick(S.FPS) / 1000.0)
+            elapsed = self.clock.tick(S.FPS) / 1000.0
             for event in pygame.event.get():
                 self.handle_event(event)
-            self.update(dt)
+            self._advance_simulation(elapsed)
             self.draw()
             self.present()
             self.frames += 1
@@ -419,9 +423,39 @@ class App:
         self.set_cursor_visible(True)
         pygame.quit()
 
+    def _advance_simulation(self, elapsed: float) -> None:
+        """Run physics on a fixed grid, even when rendering runs slower."""
+        if not self._input_focused:
+            return
+        step = 1.0 / S.FPS
+        self._simulation_accumulator += max(0.0, min(0.25, elapsed))
+        while self._simulation_accumulator + 1e-10 >= step:
+            self._simulation_accumulator = max(0.0, self._simulation_accumulator - step)
+            self.update(step)
+
+    def _focus_lost(self) -> None:
+        self._input_focused = False
+        self.held.clear()
+        self._simulation_accumulator = 0.0
+        scene = self.scene
+        if getattr(scene, "state", None) in ("play", "title", "boss_warning") and hasattr(scene, "paused"):
+            scene.paused = True
+            if hasattr(scene, "map_open"):
+                scene.map_open = False
+            pause = getattr(self.audio, "set_paused", None)
+            if callable(pause):
+                pause(True)
+            self.set_cursor_visible(True)
+
     def handle_event(self, event: pygame.event.Event) -> None:
         if event.type == pygame.QUIT:
             self.running = False
+            return
+        if event.type == pygame.WINDOWFOCUSLOST:
+            self._focus_lost()
+            return
+        if event.type == pygame.WINDOWFOCUSGAINED:
+            self._input_focused = True
             return
         if event.type == pygame.VIDEORESIZE:
             size = (max(S.WIDTH, event.w), max(S.HEIGHT, event.h))
@@ -432,6 +466,8 @@ class App:
                 pass
             self._scan_size = (0, 0)
             self._sync_view_rect()
+            return
+        if not self._input_focused:
             return
         event = normalize_key_event(event)
         if event.type == pygame.KEYDOWN:
@@ -747,7 +783,35 @@ class App:
 
     # ------------------------------------------------------------------
     def _save(self) -> None:
-        save_mod.save(self.progress, self.save_path)
+        if self.test_run:
+            return
+        if not save_mod.save(self.progress, self.save_path):
+            self.toast = "ОШИБКА СОХРАНЕНИЯ"
+            self.toast_t = 4.0
+
+    def begin_test_run(self) -> None:
+        """Use an isolated copy even across retries, days and chapter endings."""
+        if self._campaign_profile is None:
+            self._campaign_profile = self.progress
+        self.progress = copy.deepcopy(self._campaign_profile)
+        self.reset_run()
+        self.test_run = True
+
+    def _leave_test_run(self) -> None:
+        if self._campaign_profile is not None:
+            self.progress = self._campaign_profile
+            self._campaign_profile = None
+        self.test_run = False
+
+    def _checkpoint(self, stage: str, watch: int, boss_cleared: bool = False, ending_kind: str | None = None) -> None:
+        self.progress["run_checkpoint"] = {
+            "stage": stage,
+            "watch": int(watch),
+            "stats": {**self.stats.as_dict(), "watch": int(watch)},
+            "boss_cleared": bool(boss_cleared),
+        }
+        if ending_kind is not None:
+            self.progress["run_checkpoint"]["ending_kind"] = ending_kind
 
     def go(self, factory, fade: bool = True) -> None:
         # Leaving any scene clears per-scene voice/preview/duck/pause state
@@ -792,6 +856,7 @@ class App:
         ))
 
     def new_game(self) -> None:
+        self._leave_test_run()
         self.reset_run()
         self.last_watch_summary = None
         self.current_watch = 1
@@ -807,6 +872,7 @@ class App:
         self.progress["chapter"] = 1
         self.progress["chapters_completed"] = []
         self.progress["story_flags"] = {}
+        self._checkpoint("watch", 1)
         self._save()
         self._go_cutscene(
             "prologue", story.PROLOGUE, lambda: self.start_watch(1),
@@ -815,10 +881,29 @@ class App:
         )
 
     def continue_game(self) -> None:
+        self._leave_test_run()
         self.reset_run()
-        self.test_run = False
         total = campaign.total_watches()
         start = max(1, min(total, int(self.progress.get("unlocked", 1))))
+        cp = save_mod.sanitize_checkpoint(self.progress.get("run_checkpoint"))
+        if cp is not None and cp["watch"] <= start:
+            for field, value in cp["stats"].items():
+                setattr(self.stats, field, value)
+            start = cp["watch"]
+            self.current_watch = start
+            if cp["stage"] == "final_pending":
+                self.last_boss_cleared = cp["boss_cleared"]
+                self._after_watch(start)
+                return
+            if cp["stage"] == "ending_pending":
+                self.show_ending(cp["ending_kind"])
+                return
+            if cp["stage"] == "silence_pending":
+                self.show_ending("silence")
+                return
+            if cp["stage"] == "complete":
+                self.show_chapter_complete(campaign.CHAPTER_2)
+                return
         self.current_watch = start
         # A day belongs to the watch it leads into.  Days whose window is
         # already behind the player are considered done, so an old save never
@@ -854,7 +939,6 @@ class App:
     def start_watch(self, index: int, intro: bool = True) -> None:
         total = campaign.total_watches()
         index = max(1, min(total, int(index)))
-        self.test_run = False
         self.current_watch = index
         self.stats.watch = index
         chapter = campaign.chapter_for_watch(index)
@@ -876,6 +960,7 @@ class App:
             title = f"ВАХТА {index} — {story.WATCH_NAMES.get(index, '')}"
             subtitle = story.WATCH_TAGLINES.get(index, "")
             shot = story.INTRO_SHOTS.get(index, "space")
+        self._checkpoint("watch", index)
         self._save()
         if intro and lines:
             lines = list(lines)
@@ -900,6 +985,9 @@ class App:
         self.go(lambda: scenes.PlayScene(self, LEVEL_BY_INDEX[index]))
 
     def finish_watch(self, scene: "scenes.PlayScene") -> None:
+        if getattr(scene, "_watch_banked", False):
+            return
+        scene._watch_banked = True
         result = scene.snapshot()
         watch = result["watch"]
         self.last_watch_summary = {
@@ -918,7 +1006,9 @@ class App:
         p = self.progress
         chapter = campaign.chapter_for_watch(watch)
         self._bank_sparks(scene, result.get("sparks", 0))
-        p["unlocked"] = max(int(p.get("unlocked", 1)), min(campaign.total_watches(), watch + 1))
+        final = campaign.is_chapter_final_watch(watch)
+        next_watch = watch if final else min(campaign.total_watches(), watch + 1)
+        p["unlocked"] = max(int(p.get("unlocked", 1)), next_watch)
         if chapter is not None:
             p["chapter"] = chapter.id
         p["best_score"] = max(p["best_score"], self.stats.score)
@@ -926,6 +1016,7 @@ class App:
         p["best_combo"] = max(p["best_combo"], self.stats.best_combo)
         if chapter is not None and chapter.id == 2:
             self._apply_story_flags(self._chapter2_story().flags_for_watch(watch))
+        self._checkpoint("final_pending" if final else "watch", next_watch, self.last_boss_cleared)
         self._save()
 
         definition = self._watch_definition(watch)
@@ -1023,9 +1114,11 @@ class App:
         if day not in valid_days:
             day = 1
         next_watch = max(1, min(campaign.total_watches(), int(next_watch)))
-        self.test_run = False
         self.current_watch = next_watch
         self.stats.watch = next_watch
+        self.progress["unlocked"] = max(int(self.progress.get("unlocked", 1)), next_watch)
+        self._checkpoint("watch", next_watch)
+        self._save()
         self.go(lambda: station.DayShiftScene(self, day, next_watch, briefing=briefing))
 
     def retry_day(self, day: int, next_watch: int) -> None:
@@ -1036,14 +1129,18 @@ class App:
         day = scene.day
         p = self.progress
         days = set(p.get("days_done", []))
+        if getattr(scene, "_day_banked", False):
+            return
+        first_completion = day not in days or self.test_run
+        scene._day_banked = True
         days.add(day)
         p["days_done"] = sorted(days)
         choices = p.setdefault("day_choices", {})
         choices[str(day)] = scene.choice or "none"
-        self._bank_sparks(scene, getattr(scene, "sparks", 0))
-
-        self.stats.shards += station_story.DAY_REWARD_SHARDS
-        self.stats.score += station_story.DAY_REWARD_SCORE
+        if first_completion:
+            self._bank_sparks(scene, getattr(scene, "sparks", 0))
+            self.stats.shards += station_story.DAY_REWARD_SHARDS + max(0, int(getattr(scene, "collected_shards", 0)))
+            self.stats.score += station_story.DAY_REWARD_SCORE
         if day >= 4:
             from .chapter2 import story as _story2
             day_flags = _story2.DAY_FLAGS.get(day)
@@ -1056,6 +1153,7 @@ class App:
             p["chapter"] = max(int(p.get("chapter", 1)), day_chapter.id)
         p["best_score"] = max(p["best_score"], self.stats.score)
         p["best_shards"] = max(p["best_shards"], self.stats.shards)
+        self._checkpoint("watch", scene.next_watch)
         self._save()
 
         if day >= 4:
@@ -1089,11 +1187,14 @@ class App:
         if self.current_watch == campaign.CHAPTER_1.final_watch:
             # Losing the chapter 1 final watch means the beacon goes dark:
             # the third ending.  Chapter 2 failures are retried normally.
+            retry_stats = self.stats.as_dict()
             self._merge_snapshot(snapshot)
             p = self.progress
             p["best_score"] = max(p["best_score"], self.stats.score)
             p["best_shards"] = max(p["best_shards"], self.stats.shards)
             p["best_combo"] = max(p["best_combo"], self.stats.best_combo)
+            self._checkpoint("silence_pending", self.current_watch)
+            self.progress["run_checkpoint"]["retry_stats"] = retry_stats
             self._save()
             self.show_ending("silence")
             return
@@ -1132,6 +1233,14 @@ class App:
                 self.progress["chapter"] = max(int(self.progress.get("chapter", 1)), 2)
                 self.progress["unlocked"] = max(int(self.progress.get("unlocked", 1)), 13)
                 self._apply_story_flags({"chapter1_complete": True})
+                self._checkpoint("ending_pending", campaign.CHAPTER_1.final_watch, ending_kind=kind)
+        elif kind == "silence":
+            # Preserve the defeat scene until acknowledged, then retry with
+            # pre-failure stats (the failed attempt must not award shards).
+            cp = self.progress.get("run_checkpoint")
+            if not isinstance(cp, dict) or cp.get("stage") != "silence_pending":
+                self._checkpoint("silence_pending", campaign.CHAPTER_1.final_watch)
+                self.progress["run_checkpoint"]["retry_stats"] = self.stats.as_dict()
         self._save()
         title = f"КОНЦОВКА — {info['title']}"
         self._go_cutscene(
@@ -1171,6 +1280,7 @@ class App:
             "sova_stage": 6,
             "chapter3_setup": True,
         })
+        self._checkpoint("complete", campaign.CHAPTER_2.final_watch)
         self._save()
         self.show_chapter_complete(campaign.CHAPTER_2)
 
@@ -1183,14 +1293,26 @@ class App:
         self.go(lambda: scenes.EpilogueScene(self, kind, snapshot, echo))
 
     def show_credits(self) -> None:
+        cp = self.progress.get("run_checkpoint")
         snapshot = self.stats.as_dict()
+        if isinstance(cp, dict) and cp.get("stage") == "ending_pending":
+            self._checkpoint("watch", 13)
+            self._save()
+        elif isinstance(cp, dict) and cp.get("stage") == "silence_pending":
+            retry = cp.get("retry_stats", snapshot)
+            watch = campaign.CHAPTER_1.final_watch
+            self._checkpoint("watch", watch)
+            self.progress["run_checkpoint"]["stats"] = {**retry, "watch": watch}
+            self._save()
         self.go(lambda: scenes.CreditsScene(self, snapshot))
 
     def quit_to_menu(self) -> None:
         self.reset_run()
         self.last_watch_summary = None
-        self.test_run = False
-        self.progress = save_mod.load(self.save_path)
+        was_test = self.test_run
+        self._leave_test_run()
+        if not was_test:
+            self.progress = save_mod.load(self.save_path)
         self.go(lambda: scenes.TitleScene(self), fade=False)
 
     # TEMPORARY: test-only F2 level selector, see game/level_select.py.

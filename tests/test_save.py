@@ -34,6 +34,7 @@ def test_round_trip(tmp_path) -> None:
         "alien_mods": {"weapon": None, "hull": None},
         "alien_mods_owned": [],
         "story_flags": {},
+        "run_checkpoint": None,
     }
     save_mod.save(payload, path)
     loaded = save_mod.load(path)
@@ -120,7 +121,7 @@ def test_v3_save_migrates_to_default_workshop_profile(tmp_path) -> None:
         "day_choices": {"1": "habitat", "2": "registry"},
     }), encoding="utf-8")
     data = save_mod.load(str(path))
-    assert data["version"] == save_mod.SAVE_VERSION == 5
+    assert data["version"] == save_mod.SAVE_VERSION == 6
     assert data["unlocked"] == 9
     assert data["best_score"] == 4321
     assert data["best_shards"] == 11
