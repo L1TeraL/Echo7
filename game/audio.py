@@ -26,6 +26,7 @@ No network access, paid services or external assets are required.
 """
 from __future__ import annotations
 
+import math
 import os
 import sys
 import time
@@ -53,6 +54,12 @@ CH_WARNING = 3
 CH_PREVIEW = 4
 RESERVED_CHANNELS = 5
 TOTAL_CHANNELS = 32
+
+# Affects the continuous night-watch bed only; comms, speech, weapons,
+# warnings, music and daytime/environmental sound design retain their mix.
+AMBIENCE_INTENSITIES = ("soft", "normal", "minimal")
+NIGHT_AMBIENCES = frozenset(("cockpit", "arena"))
+MINIMAL_AMBIENCE_GAIN = 0.18
 
 # Logical cue aliases.  Legacy names ("shoot", "pickup", ...) are real cues
 # in their own right and stay unaliased so old call sites keep working.
@@ -245,8 +252,13 @@ class Audio:
         self.ambience_volume = 0.50
         self.sfx_volume = 0.85
         self.voice_volume = 0.95
+        self.ambience_intensity = "soft"
         self.current_track: str | None = None
         self.current_ambience: str | None = None
+        self.current_ambience_variant: str | None = None
+        self._voice_clip_volume = 0.9
+        # channel -> original event volume, category and initial SFX duck
+        self._playing_levels: dict[int, tuple[float, str, float]] = {}
         self.sounds: dict[str, pygame.mixer.Sound | None] = {}
         self.tracks: dict[str, pygame.mixer.Sound] = {}
         self.ambiences: dict[str, pygame.mixer.Sound] = {}
@@ -318,19 +330,27 @@ class Audio:
             self.tracks[name] = snd
         return snd
 
+    def _ambience_key(self, name: str) -> str:
+        # Keep the canonical scene name (arena) and its selected timbre
+        # separate so switching to soft/minimal doesn't confuse scene routing.
+        return "arena_soft" if name == "arena" and self.ambience_intensity != "normal" else name
+
     def _get_ambience(self, name: str) -> pygame.mixer.Sound | None:
-        if name in self.ambiences:
-            return self.ambiences[name]
-        snd = self._load_local_sound("ambience", name)
+        key = self._ambience_key(name)
+        if key in self.ambiences:
+            return self.ambiences[key]
+        # An optional arena_soft override serves soft/minimal only; the
+        # established arena override is used as-is in normal mode.
+        snd = self._load_local_sound("ambience", key)
         if snd is None:
-            data = synth.build_ambience(name)
+            data = synth.build_ambience(name, intensity=self.ambience_intensity)
             if data is not None:
                 try:
                     snd = pygame.mixer.Sound(buffer=data.tobytes())
                 except pygame.error:
                     snd = None
         if snd is not None:
-            self.ambiences[name] = snd
+            self.ambiences[key] = snd
         return snd
 
     def _get_voice_file(self, voice_id: str) -> pygame.mixer.Sound | None:
@@ -380,9 +400,65 @@ class Audio:
         try:
             mute = 0.0 if self.muted else 1.0
             pygame.mixer.Channel(CH_MUSIC).set_volume(self.music_volume * f * mute)
-            pygame.mixer.Channel(CH_AMBIENCE).set_volume(self.ambience_volume * f * mute)
+            night_gain = (
+                MINIMAL_AMBIENCE_GAIN
+                if self.ambience_intensity == "minimal" and self.current_ambience in NIGHT_AMBIENCES
+                else 1.0
+            )
+            pygame.mixer.Channel(CH_AMBIENCE).set_volume(self.ambience_volume * night_gain * f * mute)
         except pygame.error:
             pass
+
+    @staticmethod
+    def _level(value: float | None, previous: float) -> float:
+        if value is None:
+            return previous
+        try:
+            v = float(value)
+        except (TypeError, ValueError):
+            return previous
+        return max(0.0, min(1.0, v)) if math.isfinite(v) else previous
+
+    def set_audio_levels(self, *, music: float | None = None, ambience: float | None = None,
+                         sfx: float | None = None, voice: float | None = None) -> None:
+        """Set independent bus gains (0..1), without restarting active loops.
+
+        Omitted or invalid levels retain the current value. Preferences are
+        retained even without an audio device; the UI owns their persistence.
+        """
+        self.music_volume = self._level(music, self.music_volume)
+        self.ambience_volume = self._level(ambience, self.ambience_volume)
+        self.sfx_volume = self._level(sfx, self.sfx_volume)
+        self.voice_volume = self._level(voice, self.voice_volume)
+        self._apply_volumes()
+        if not self.enabled:
+            return
+        try:
+            mute = 0.0 if self.muted else 1.0
+            pygame.mixer.Channel(CH_VOICE).set_volume(self._voice_clip_volume * self.voice_volume * mute)
+            # Update active shots, warnings and previews by their original
+            # event gain. Their initial ducking remains unchanged.
+            for index, (volume, category, duck) in list(self._playing_levels.items()):
+                ch = pygame.mixer.Channel(index)
+                if ch.get_busy():
+                    ch.set_volume(self._effect_level(volume, category, duck) * mute)
+                else:
+                    self._playing_levels.pop(index, None)
+        except pygame.error:
+            pass
+
+    def set_ambience_intensity(self, mode: str) -> None:
+        """Select soft/normal/minimal continuous night sound, leaving cues alone."""
+        if mode not in AMBIENCE_INTENSITIES or mode == self.ambience_intensity:
+            return
+        name = self.current_ambience
+        previous_key = self._ambience_key(name) if name else None
+        self.ambience_intensity = mode
+        if name and previous_key != self._ambience_key(name):
+            self.ambience(name, fade_ms=450)
+        else:
+            # Soft and minimal share the same quiet loop. Only the gain changes.
+            self._apply_volumes()
 
     def _ducking_for_effects(self) -> bool:
         return (
@@ -392,7 +468,7 @@ class Audio:
         )
 
     def _free_channel(self):
-        """Return a free channel above the reserved buses.
+        """Return a free channel index and object above the reserved buses.
 
         ``pygame.mixer.find_channel`` is not used here because pygame-ce may
         return reserved channels from it; scanning explicitly guarantees that
@@ -402,7 +478,7 @@ class Audio:
             for index in range(RESERVED_CHANNELS, TOTAL_CHANNELS):
                 ch = pygame.mixer.Channel(index)
                 if not ch.get_busy():
-                    return ch
+                    return index, ch
         except pygame.error:
             return None
         return None
@@ -410,6 +486,10 @@ class Audio:
     # ------------------------------------------------------------------
     # Effects
     # ------------------------------------------------------------------
+    def _effect_level(self, volume: float, category: str, duck: float = 1.0) -> float:
+        gain = min(1.0, self.sfx_volume * 1.25) if category == "warn" else self.sfx_volume * duck
+        return max(0.0, min(1.0, volume * gain))
+
     def play(self, name: str, volume: float = 0.55) -> None:
         """Play one procedural/local effect through its priority bus."""
         if not self.enabled or self.muted:
@@ -436,25 +516,27 @@ class Audio:
         self._active[name] = active
         if len(active) >= MAX_STACK.get(name, DEFAULT_MAX_STACK):
             return
+        duck = 1.0
         if category == "warn":
-            ch = pygame.mixer.Channel(CH_WARNING)
+            index = CH_WARNING
+            ch = pygame.mixer.Channel(index)
             ch.stop()
             # Player warnings sit above impacts/rewards in the mix and are
             # never reduced by voice ducking.
-            eff = max(0.0, min(1.0, volume * min(1.0, self.sfx_volume * 1.25)))
         else:
-            ch = self._free_channel()
-            if ch is None:
+            channel = self._free_channel()
+            if channel is None:
                 return
-            gain = self.sfx_volume
+            index, ch = channel
             if category == "sfx" and self._ducking_for_effects():
-                gain *= 0.72
-            eff = max(0.0, min(1.0, volume * gain))
+                duck = 0.72
+        eff = self._effect_level(volume, category, duck)
         try:
             ch.play(snd)
             ch.set_volume(eff)
         except pygame.error:
             return
+        self._playing_levels[index] = (volume, category, duck)
         self._last_played[name] = now
         active.append(ch)
 
@@ -505,18 +587,21 @@ class Audio:
             ch = pygame.mixer.Channel(CH_AMBIENCE)
         except pygame.error:
             return
-        if self.current_ambience == name and ch.get_busy():
+        variant = self._ambience_key(name)
+        if self.current_ambience == name and self.current_ambience_variant == variant and ch.get_busy():
             self._apply_volumes()
             return
         track = self._get_ambience(name)
         if track is None:
             return
-        self.current_ambience = name
         try:
             ch.play(track, loops=-1, fade_ms=max(0, int(fade_ms)))
+            self.current_ambience = name
+            self.current_ambience_variant = variant
             self._apply_volumes()
         except pygame.error:
             self.current_ambience = None
+            self.current_ambience_variant = None
 
     def stop_ambience(self, fade_ms: int = 350) -> None:
         if not self.enabled:
@@ -526,6 +611,7 @@ class Audio:
         except pygame.error:
             pass
         self.current_ambience = None
+        self.current_ambience_variant = None
 
     # ------------------------------------------------------------------
     # Pause, mute, ducking
@@ -589,7 +675,8 @@ class Audio:
             ch = pygame.mixer.Channel(CH_VOICE)
             ch.stop()
             ch.play(snd)
-            ch.set_volume(max(0.0, min(1.0, volume * self.voice_volume)))
+            self._voice_clip_volume = max(0.0, min(1.0, volume))
+            ch.set_volume(self._voice_clip_volume * self.voice_volume)
         except pygame.error:
             pass
         self._apply_volumes()
@@ -722,7 +809,8 @@ class Audio:
             ch = pygame.mixer.Channel(CH_PREVIEW)
             ch.stop()
             ch.play(snd)
-            ch.set_volume(max(0.0, min(1.0, volume * self.sfx_volume)))
+            ch.set_volume(self._effect_level(volume, "ui"))
+            self._playing_levels[CH_PREVIEW] = (volume, "ui", 1.0)
         except pygame.error:
             return
         self._last_played["preview"] = now

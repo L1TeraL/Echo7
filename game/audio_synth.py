@@ -711,6 +711,30 @@ def _amb_arena() -> array:
     return _acc_finish(acc, 0.20)
 
 
+def _amb_arena_soft() -> array:
+    """Low orbital drone without broadband hiss or bright telemetry pings.
+
+    A different timbre from the cockpit (40/60/80 Hz), with gentle periodic
+    beating/breathing. Whole cycles over the 8 s loop make both the carrier
+    and its envelope continuous at the seam.
+    """
+    n = 8 * SR
+    acc = [0.0] * n
+    inv_n = 1.0 / n
+    sin = math.sin
+    for i in range(n):
+        p = TAU * i * inv_n
+        breath = 1.0 + 0.075 * sin(p + 0.5) + 0.035 * sin(3.0 * p)
+        acc[i] = breath * (
+            0.50 * sin(320 * p)
+            + 0.22 * sin(480 * p + 0.6)
+            + 0.14 * sin(640 * p + 0.25)
+        )
+    # Match the already-comfortable cockpit loudness, not the much louder
+    # standard arena. No random noise, sharp envelopes or high-frequency pings.
+    return _acc_finish(acc, ceiling=0.09, rms_target=0.035)
+
+
 def _amb_station_day1() -> array:
     """Training deck: ventilation fans and relay clicks."""
     dur = 6.0
@@ -803,7 +827,11 @@ AMBIENCE_BUILDERS = {
 }
 
 
-def build_ambience(name: str) -> array | None:
+def build_ambience(name: str, *, intensity: str = "normal") -> array | None:
+    # Intensity is a playback preference, not another scene/cue catalogue
+    # entry. The existing public names and manifest therefore stay unchanged.
+    if name == "arena" and intensity in ("soft", "minimal"):
+        return _amb_arena_soft()
     builder = AMBIENCE_BUILDERS.get(name)
     return builder() if builder is not None else None
 
