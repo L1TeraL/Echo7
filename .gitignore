@@ -18,6 +18,7 @@ htmlcov/
 build/
 dist/
 *.spec
+!packaging/echo7.spec
 
 # Local player progress and backups
 save.json
