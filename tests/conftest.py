@@ -27,17 +27,22 @@ class SilentAudio:
     """Stand-in for Audio: keeps the tests fast and device-independent."""
 
     enabled = False
-    muted = True
+    muted = False
     paused = False
     current_track = None
     current_ambience = None
 
     def __init__(self, *args, **kwargs) -> None:
         # Mutable state so title/settings tests can flip mute without audio.
-        self.muted = True
+        self.muted = False
         self.paused = False
         self.current_track = None
         self.current_ambience = None
+        self.music_volume = 0.62
+        self.ambience_volume = 0.50
+        self.sfx_volume = 0.85
+        self.voice_volume = 0.95
+        self.ambience_intensity = "soft"
         self.calls: list[tuple] = []
 
     def play(self, name: str, volume: float = 0.55) -> None:
@@ -60,6 +65,16 @@ class SilentAudio:
     def toggle_mute(self) -> bool:
         self.muted = not self.muted
         return self.muted
+
+    def set_audio_levels(self, *, music=None, ambience=None, sfx=None, voice=None) -> None:
+        from game.audio import Audio
+        for key, value in (("music", music), ("ambience", ambience), ("sfx", sfx), ("voice", voice)):
+            attr = key + "_volume"
+            setattr(self, attr, Audio._level(value, getattr(self, attr)))
+
+    def set_ambience_intensity(self, mode: str) -> None:
+        if mode in ("soft", "normal", "minimal"):
+            self.ambience_intensity = mode
 
     def set_paused(self, paused: bool) -> None:
         self.paused = bool(paused)

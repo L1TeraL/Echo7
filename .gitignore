@@ -26,3 +26,7 @@ save.json.*.bak
 # IDE
 .idea/
 .vscode/
+
+# Local user settings (separate from campaign save)
+*.preferences.json
+.preferences-*.tmp
