@@ -1051,7 +1051,7 @@ def test_arena_states_render_without_errors_across_camera_positions(app) -> None
 
 
 def test_save_version_and_defaults_unchanged() -> None:
-    assert save_mod.SAVE_VERSION == 5
+    assert save_mod.SAVE_VERSION == 6
     for new_key in ("arena", "arena_active", "boss_kind", "last_watch_summary"):
         assert new_key not in save_mod.DEFAULTS
     assert "herder" not in story.BOSS_OUTROS

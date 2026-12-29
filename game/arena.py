@@ -73,6 +73,9 @@ class ArenaCamera:
         self.center = pygame.Vector2(center if center is not None else ARENA_ANCHOR)
         self.zoom = float(zoom)
         self._bounds = _FULL_ARENA.copy()
+        self.hud_safe_top = HUD_SAFE_TOP
+        self.hud_safe_bottom = HUD_SAFE_BOTTOM
+        self.hud_safe_side = HUD_SAFE_SIDE
         self._clamp_center()
 
     # -- viewport geometry ---------------------------------------------
@@ -111,10 +114,10 @@ class ArenaCamera:
         """Screen-space box the ship's centre must stay inside (HUD-safe)."""
         z = max(0.05, float(self.zoom if zoom is None else zoom))
         half = PLAYER_SHIP_HALF * z
-        left = HUD_SAFE_SIDE + half
-        top = HUD_SAFE_TOP + half
-        right = S.WIDTH - HUD_SAFE_SIDE - half
-        bottom = S.HEIGHT - HUD_SAFE_BOTTOM - half
+        left = self.hud_safe_side + half
+        top = self.hud_safe_top + half
+        right = S.WIDTH - self.hud_safe_side - half
+        bottom = S.HEIGHT - self.hud_safe_bottom - half
         if right < left:
             left = right = S.WIDTH * 0.5
         if bottom < top:
@@ -135,10 +138,10 @@ class ArenaCamera:
         """
         r = self._bounds if bounds is None else pygame.Rect(bounds)
         z = max(0.05, float(self.zoom if zoom is None else zoom))
-        left = r.left + PLAYER_SHIP_HALF + HUD_SAFE_SIDE / z
-        right = r.right - PLAYER_SHIP_HALF - HUD_SAFE_SIDE / z
-        top = r.top + PLAYER_SHIP_HALF + HUD_SAFE_TOP / z
-        bottom = r.bottom - PLAYER_SHIP_HALF - HUD_SAFE_BOTTOM / z
+        left = r.left + PLAYER_SHIP_HALF + self.hud_safe_side / z
+        right = r.right - PLAYER_SHIP_HALF - self.hud_safe_side / z
+        top = r.top + PLAYER_SHIP_HALF + self.hud_safe_top / z
+        bottom = r.bottom - PLAYER_SHIP_HALF - self.hud_safe_bottom / z
         if right < left:
             left = right = r.centerx
         if bottom < top:
@@ -156,9 +159,9 @@ class ArenaCamera:
         """
         z = max(0.05, float(zoom))
         half = PLAYER_SHIP_HALF
-        room_x = max(1.0, (S.WIDTH * 0.5 - HUD_SAFE_SIDE) / z - half)
-        room_top = max(1.0, (S.HEIGHT * 0.5 - HUD_SAFE_TOP) / z - half)
-        room_bottom = max(1.0, (S.HEIGHT * 0.5 - HUD_SAFE_BOTTOM) / z - half)
+        room_x = max(1.0, (S.WIDTH * 0.5 - self.hud_safe_side) / z - half)
+        room_top = max(1.0, (S.HEIGHT * 0.5 - self.hud_safe_top) / z - half)
+        room_bottom = max(1.0, (S.HEIGHT * 0.5 - self.hud_safe_bottom) / z - half)
         cx = max(player.x - room_x, min(player.x + room_x, center.x))
         cy = max(player.y - room_bottom, min(player.y + room_top, center.y))
         return pygame.Vector2(cx, cy)
@@ -258,12 +261,12 @@ class ArenaCamera:
         for p in (player, boss):
             dx = abs(p.x - center.x)
             if dx > 1e-6:
-                zoom = min(zoom, (S.WIDTH * 0.5 - HUD_SAFE_SIDE) / dx)
+                zoom = min(zoom, (S.WIDTH * 0.5 - self.hud_safe_side) / dx)
             dy = p.y - center.y
             if dy < 0:
-                avail = S.HEIGHT * 0.5 - HUD_SAFE_TOP
+                avail = S.HEIGHT * 0.5 - self.hud_safe_top
             else:
-                avail = S.HEIGHT * 0.5 - HUD_SAFE_BOTTOM
+                avail = S.HEIGHT * 0.5 - self.hud_safe_bottom
             if abs(dy) > 1e-6:
                 zoom = min(zoom, avail / abs(dy))
         return max(ARENA_ZOOM_MIN, min(ARENA_ZOOM_BASE, zoom))

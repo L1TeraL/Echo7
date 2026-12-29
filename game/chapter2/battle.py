@@ -45,6 +45,10 @@ MAX_CH2_BULLETS = 70
 MAX_BOSS_HAZARDS = 28
 CLEAR_HOLD = 1.35
 DYING_HOLD = 1.1
+# Reserve a fixed radio strip including a wrapped second line; opening radio
+# never changes the movement bounds mid-fight.
+CH2_HUD_BOTTOM = 54.0
+CH2_COMBO_STEP = S.COMBO_STEP
 
 
 class Chapter2BattleScene(Scene):
@@ -71,6 +75,7 @@ class Chapter2BattleScene(Scene):
         self.combo = 0
         self.combo_t = 0.0
         self.best_combo = 1
+        self._dash_was_cooling = False
         self._sparks_banked = False
         self._clear_bonus_awarded = False
         self._boss_rewards_awarded = False
@@ -88,6 +93,17 @@ class Chapter2BattleScene(Scene):
         self.arena.seed = self.arena_bg_seed
         self.arena_camera = self.arena.camera
         self.camera = self.arena_camera
+        # Reserve the maximum panel height for this watch once so a radio,
+        # phase change, or collected modification never moves the ship.
+        if level.objective in ("defense", "escort"):
+            self.camera.hud_safe_top = 76.0 if level.special_mod else 65.0
+        elif level.objective == "anomaly_survival":
+            self.camera.hud_safe_top = 70.0 if level.special_mod else 64.0
+        elif level.boss:
+            self.camera.hud_safe_top = 66.0
+        else:
+            self.camera.hud_safe_top = 60.0 if level.special_mod else 56.0
+        self.camera.hud_safe_bottom = CH2_HUD_BOTTOM
         spawn = pygame.Vector2(A.ARENA_BOUNDS.centerx, A.ARENA_BOUNDS.bottom - 130)
         self.camera.snap(center=spawn, zoom=A.ARENA_ZOOM_BASE, bounds=A.ARENA_BOUNDS)
 
@@ -331,7 +347,7 @@ class Chapter2BattleScene(Scene):
     def multiplier(self) -> int:
         if self.combo_t <= 0:
             return 1
-        return min(S.COMBO_MAX, 1 + self.combo // S.COMBO_STEP)
+        return min(S.COMBO_MAX, 1 + self.combo // CH2_COMBO_STEP)
 
     def add_kill(self, base_score: int, x: float, y: float, color=S.AMBER) -> None:
         self.kills += 1
@@ -770,6 +786,9 @@ class Chapter2BattleScene(Scene):
             self._update_play(dt)
 
     def _update_cleared(self, dt: float) -> None:
+        # The wounded leader retreats in simulation time, never in draw().
+        if self.last_boss is not None and getattr(self.last_boss, "retreated", False):
+            self.last_boss.update(dt, self)
         # Let the player/pickups/fx finish their victory beats.
         for pickup in self.pickups:
             pickup.update(dt, self)
@@ -786,6 +805,10 @@ class Chapter2BattleScene(Scene):
         self.play_t += dt
         keys = self.build_keys()
         self.player.update(dt, keys, self, self.aim_vector())
+        cooling = self.player.dash_cd > 0.0
+        if self._dash_was_cooling and not cooling and self.player.alive:
+            self.sfx("dash_ready", 0.34)
+        self._dash_was_cooling = cooling
         self.anomaly_field.player_pull(self.player, dt)
         self.anomaly_field.update(dt)
         update_beam(self, dt, keys)
@@ -850,14 +873,54 @@ class Chapter2BattleScene(Scene):
         self._cleanup()
         self._update_radio(dt)
 
-        if self.combo_t > 0:
-            self.combo_t -= dt
-            if self.combo_t <= 0:
-                self.combo = 0
+        self._update_combo(dt)
 
         if self.state != "play":
             return
         self._check_objective()
+
+    def _waiting_for_wave(self) -> bool:
+        """True only in safe, scheduled gaps between enemy waves."""
+        if self.level.boss or self._queue_idx >= len(self._spawn_queue):
+            return False
+        if self._spawn_queue[self._queue_idx][0] <= self.play_t:
+            return False
+        if self.boss is not None or any(getattr(e, "alive", True) for e in self.enemies):
+            return False
+        # A dangerous gap is still a combat situation: the player's combo
+        # clock and hit-reset rules remain active while dodging projectiles.
+        return not (any(b.alive and not b.friendly for b in self.bullets)
+                    or any(m.alive for m in self.mines)
+                    or any(getattr(h, "alive", True) for h in self.boss_hazards)
+                    or self.intervention.attacks)
+
+    def _update_combo(self, dt: float) -> None:
+        if self.combo_t <= 0 or self._waiting_for_wave():
+            return
+        self.combo_t = max(0.0, self.combo_t - dt)
+        if self.combo_t <= 0:
+            self.combo = 0
+
+    @property
+    def survival_remaining(self) -> float:
+        return max(0.0, self.level.duration - self.play_t)
+
+    @property
+    def targets_remaining(self) -> int:
+        return (len(self._spawn_queue) - self._queue_idx
+                + sum(bool(getattr(e, "alive", True)) for e in self.enemies))
+
+    def _keep_ship_hud_safe(self) -> None:
+        # Anomalies and camera zoom may move the ship after Player.update's
+        # movement clamp. Apply the same world-space safety constraints again
+        # after camera motion. Then correct only unsafe camera lag.
+        cam = self.camera
+        bounds = cam.player_bounds()
+        p = self.player.pos
+        p.x = max(bounds.left, min(bounds.right, p.x))
+        p.y = max(bounds.top, min(bounds.bottom, p.y))
+        cam.center = cam._keep_player_in_view(cam.center, p, cam.zoom)
+        cam._clamp_center()
 
     def _update_camera(self, dt: float) -> None:
         """Frame the player and the active boss inside the HUD-safe area.
@@ -874,13 +937,14 @@ class Chapter2BattleScene(Scene):
             boss_pos = self.last_boss.pos if self.last_boss is not None else pygame.Vector2(A.ARENA_BOUNDS.center)
             cam.update(dt, self.player.pos, self.player.vel, boss_pos,
                        bounds=A.ARENA_BOUNDS, mode="fight")
+            self._keep_ship_hud_safe()
             return
         p = self.player.pos
         b = boss.pos
         p_r = A.PLAYER_SHIP_HALF
         b_r = max(p_r, float(getattr(boss, "radius", 30.0)))
-        play_w = S.WIDTH - 2.0 * (A.HUD_SAFE_SIDE + 4.0)
-        play_h = S.HEIGHT - (A.HUD_SAFE_TOP + A.HUD_SAFE_BOTTOM + 10.0)
+        play_w = S.WIDTH - 2.0 * (cam.hud_safe_side + 4.0)
+        play_h = S.HEIGHT - (cam.hud_safe_top + cam.hud_safe_bottom + 10.0)
         sep_x = abs(b.x - p.x) + p_r + b_r
         sep_y = abs(b.y - p.y) + p_r + b_r
         target_zoom = min(S.ARENA_ZOOM_BASE, play_w / max(1.0, sep_x),
@@ -890,12 +954,17 @@ class Chapter2BattleScene(Scene):
         dz = (target_zoom - cam.zoom) * a_zoom
         limit = 0.55 * dt
         dz = max(-limit, min(limit, dz))
-        cam.zoom = max(0.42, min(S.ARENA_ZOOM_MAX, cam.zoom + dz))
+        next_zoom = max(0.42, min(S.ARENA_ZOOM_MAX, cam.zoom + dz))
+        # Hold zoom-out at a wall, rather than nudging the ship away from it
+        # merely because the camera changed. Anomaly pulls are clamped below.
+        if next_zoom < cam.zoom and not cam.player_bounds(next_zoom).inflate(2, 2).collidepoint(p):
+            next_zoom = cam.zoom
+        cam.zoom = next_zoom
 
         z = cam.zoom
-        side_room = S.WIDTH / (2.0 * z) - A.HUD_SAFE_SIDE / z
-        top_room = S.HEIGHT / (2.0 * z) - A.HUD_SAFE_TOP / z
-        bot_room = S.HEIGHT / (2.0 * z) - A.HUD_SAFE_BOTTOM / z
+        side_room = S.WIDTH / (2.0 * z) - cam.hud_safe_side / z
+        top_room = S.HEIGHT / (2.0 * z) - cam.hud_safe_top / z
+        bot_room = S.HEIGHT / (2.0 * z) - cam.hud_safe_bottom / z
 
         def interval(e_pos, e_r, low_room, high_room):
             # centre range that keeps this entity's radius inside both edges
@@ -923,9 +992,12 @@ class Chapter2BattleScene(Scene):
         a_center = 1.0 - math.exp(-S.ARENA_CENTER_K * dt)
         cam.center += (target - cam.center) * a_center
         cam._clamp_center()
+        self._keep_ship_hud_safe()
 
     def _update_spawns(self, dt: float) -> None:
         if self.debug_no_spawn:
+            return
+        if self.level.objective == "anomaly_survival" and self.survival_remaining <= 0.0:
             return
         # Boss watch: spawn the boss at its configured time.
         if self.level.boss:
@@ -1193,6 +1265,12 @@ class Chapter2BattleScene(Scene):
         if self.level.boss:
             # victory is handled by boss_defeated -> _enter_cleared
             return
+        if self.level.objective == "anomaly_survival":
+            # This is a timed survival trial, not another extermination wave.
+            # A surviving player wins at the deadline even with enemies alive.
+            if self.survival_remaining <= 1e-6:
+                self._enter_cleared()
+            return
         if self._queue_idx >= len(self._spawn_queue):
             if not self.enemies and not self.boss:
                 self._enter_cleared()
@@ -1271,9 +1349,7 @@ class Chapter2BattleScene(Scene):
         if self.boss is not None:
             self.boss.draw(layer)
         elif self.last_boss is not None and self.state == "cleared" and getattr(self.last_boss, "is_leviathan", False):
-            # Wounded leader withdrawing into open space.
-            self.last_boss.t += 0.016
-            self.last_boss.pos.y -= 0.6
+            # Wounded leader withdrawing; the simulation advances in update().
             self.last_boss.draw(layer)
         for hazard in self.boss_hazards:
             hazard.draw(layer)
@@ -1315,151 +1391,211 @@ class Chapter2BattleScene(Scene):
         frame.blit(self._scaled, (ox, oy))
         self.fx.draw_flash(frame)
 
+    def _pointer_rect(self) -> pygame.Rect:
+        """Keep indicators clear of the HUD, radio and control strips."""
+        top = int(self.camera.hud_safe_top) + 10
+        bottom = S.HEIGHT - int(self.camera.hud_safe_bottom) - 10
+        return pygame.Rect(15, top, S.WIDTH - 30, max(1, bottom - top))
+
+    def _offscreen_target(self):
+        """One cue at a time: mission target, then nearest unseen enemy."""
+        visible = self._pointer_rect()
+        protected = self.objective_target()
+        boss = self.boss
+        for target, label, color in ((boss, "БОСС", S.HUD_MAGENTA),
+                                     (protected, "ЦЕЛЬ", S.CYAN)):
+            if target is not None and getattr(target, "alive", True):
+                point = self.camera.world_to_screen(target.pos)
+                if not visible.collidepoint(point):
+                    return point, label, color
+        unseen = [e for e in self.enemies if getattr(e, "alive", True)
+                  and not visible.collidepoint(self.camera.world_to_screen(e.pos))]
+        if unseen:
+            enemy = min(unseen, key=lambda e: (e.pos - self.player.pos).length_squared())
+            return self.camera.world_to_screen(enemy.pos), "ВРАГ", S.AMBER
+        return None
+
+    def _draw_target_pointer(self, surf: pygame.Surface) -> None:
+        if self.state != "play" or self.paused:
+            return
+        target = self._offscreen_target()
+        if target is None:
+            return
+        point, label, color = target
+        rect = self._pointer_rect()
+        center = pygame.Vector2(rect.center)
+        direction = point - center
+        if direction.length_squared() <= 1e-6:
+            return
+        unit = direction.normalize()
+        scale = min((rect.width * 0.5 - 1) / max(1e-6, abs(direction.x)),
+                    (rect.height * 0.5 - 1) / max(1e-6, abs(direction.y)))
+        tip = center + direction * scale
+        base = tip - unit * 10
+        side = pygame.Vector2(-unit.y, unit.x) * 5
+        pygame.draw.polygon(surf, S.INK, (tip, base + side, base - side))
+        pygame.draw.polygon(surf, color, (tip, base + side, base - side), 1)
+        # Put the text on the inner side of the pointer, not on the HUD.
+        label_pos = base - unit * 13
+        tw = font.text_width(label, 1)
+        xx = int(max(rect.left, min(rect.right - tw, label_pos.x - tw * 0.5)))
+        yy = int(max(rect.top, min(rect.bottom - font.GLYPH_H, label_pos.y - 3)))
+        font.draw(surf, label, xx, yy, color, 1, shadow=S.INK)
+
     def _draw_hud(self, surf: pygame.Surface) -> None:
-        # Left plate: hull, shield, mode.
+        # Three non-overlapping top plates. The central title is shown once.
+        left = pygame.Rect(3, 3, 150, 47)
+        center = pygame.Rect(158, 3, S.WIDTH - 278, 28)
+        right = pygame.Rect(S.WIDTH - 114, 3, 111, 47)
+        cx = center.centerx
         hull_ratio = self.player.hull / max(1.0, self.player.max_hull)
         crit = hull_ratio <= 0.30
         border = S.RED_DIM if crit and int(self.t * 6) % 2 == 0 else S.CYAN_DARK
-        chamfer_panel(surf, (3, 3, 156, 44), S.VOID, 208, border, 3, S.CYAN_DIM)
+        chamfer_panel(surf, left, S.VOID, 208, border, 3, S.CYAN_DIM)
         font.draw(surf, "КОРПУС", 8, 5, S.HUD_MUTED, 1)
         col = S.GREEN if hull_ratio > 0.55 else (S.AMBER if hull_ratio > 0.28 else S.RED)
         segmented_bar(surf, 8, 13, 70, 4, hull_ratio, col, 10, S.CYAN_DARK)
         shield_cap = max(1, int(getattr(self.player, "shield_cap", 2)))
-        step = 8 if shield_cap <= 2 else 7
         for i in range(shield_cap):
-            cx = 86 + i * step
-            if cx > 121:
+            px = 86 + i * 7
+            if px > 128:
                 break
             c = S.CYAN if i < self.player.shield else S.CYAN_DARK
-            pygame.draw.polygon(surf, c, [(cx, 11), (cx + 4, 13), (cx + 2, 17), (cx, 15)])
-        font.draw(surf, f"ГЛАВА 2 · ВАХТА {self.level.local}/14", 8, 22, S.AMBER, 1, shadow=S.INK)
+            pygame.draw.polygon(surf, c, [(px, 11), (px + 4, 13), (px + 2, 17), (px, 15)])
+        dash_total = max(0.01, S.PLAYER_DASH_COOLDOWN * self.player.dash_cooldown_mult)
+        ready = max(0.0, min(1.0, 1.0 - self.player.dash_cd / dash_total))
+        dash_color = S.CYAN if self.player.dash_cd <= 0 else S.AMBER
+        dash_label = "РЫВОК ГОТОВ" if self.player.dash_cd <= 0 else f"РЫВОК {self.player.dash_cd:.1f}С"
+        font.draw(surf, dash_label, 8, 23, dash_color, 1, shadow=S.INK)
+        bar(surf, 86, 24, 58, 4, ready, dash_color, S.CYAN_DARK)
         if self.player.rapid_t > 0:
-            font.draw(surf, f"СКОР {int(self.player.rapid_t) + 1}", 8, 34, S.AMBER, 1)
+            font.draw(surf, f"СКОР {int(self.player.rapid_t) + 1}", 8, 36, S.AMBER, 1)
         if self.player.triple_t > 0:
-            font.draw(surf, f"ТРОЙН {int(self.player.triple_t) + 1}", 56, 34, S.CYAN, 1)
+            font.draw(surf, f"ТРОЙН {int(self.player.triple_t) + 1}", 75, 36, S.CYAN, 1)
 
-        # Right plate: score + shards + sparks.
-        chamfer_panel(surf, (S.WIDTH - 112, 3, 109, 46), S.VOID, 210, S.CYAN_DARK, 3, S.AMBER_DIM)
-        font.draw(surf, "СЧЁТ", S.WIDTH - 8, 6, S.HUD_MUTED, 1, "right")
-        font.draw(surf, f"{int(round(self.score_shown)):06d}", S.WIDTH - 8, 14,
-                  S.AMBER_HOT, 2, "right", shadow=S.INK)
-        if self.multiplier > 1:
-            font.draw(surf, f"x{self.multiplier}", S.WIDTH - 8, 32, S.AMBER, 1, "right")
-        font.draw(surf, f"◆ {self.shards}  ИСКРЫ {self.sparks}", S.WIDTH - 8, 42,
+        chamfer_panel(surf, right, S.VOID, 210, S.CYAN_DARK, 3, S.AMBER_DIM)
+        font.draw(surf, "СЧЁТ", right.right - 5, 6, S.HUD_MUTED, 1, "right")
+        score = f"{int(round(self.score_shown)):06d}"
+        scale = 2 if font.text_width(score, 2) <= right.width - 12 else 1
+        font.draw(surf, score, right.right - 5, 14, S.AMBER_HOT, scale, "right", shadow=S.INK)
+        combo_text = f"СЕРИЯ {self.combo % CH2_COMBO_STEP}/{CH2_COMBO_STEP} X{self.multiplier}"
+        font.draw(surf, combo_text, right.right - 5, 32, S.AMBER if self.combo else S.HUD_MUTED, 1, "right")
+        font.draw(surf, f"◆ {self.shards}  ИСКРЫ {self.sparks}", right.right - 5, 41,
                   S.HUD_MUTED, 1, "right", shadow=S.INK)
 
-        # Top centre: objective / target state.
-        cx = S.WIDTH // 2
-        objective_text = {
-            "standard": "ЦЕЛЬ: УНИЧТОЖИТЬ СТАЮ",
-            "anomaly_survival": "ЦЕЛЬ: ВЫЖИТЬ В АНОМАЛИЯХ",
-            "defense": "ЦЕЛЬ: ЗАЩИТИТЬ МАЯК" if self.level.local == 11 else "ЦЕЛЬ: ЗАЩИТИТЬ ОБЪЕКТ",
-            "escort": "ЦЕЛЬ: ПРОВЕСТИ КОЛОННУ",
-        }.get(self.level.objective, "ЦЕЛЬ")
-        title_txt = f"ГЛАВА 2 · ВАХТА {self.level.local}/14 — {self.level.name}"
-        panel_w = min(366, max(232, font.text_width(title_txt, 1) + 18))
-        chamfer_panel(surf, (cx - panel_w // 2, 3, panel_w, 30), S.VOID, 196, S.CYAN_DARK, 3, S.AMBER_DIM)
+        chamfer_panel(surf, center, S.VOID, 196, S.CYAN_DARK, 3, S.AMBER_DIM)
+        title_txt = f"ВАХТА {self.level.local}/14 · {self.level.name}"
         font.draw(surf, title_txt, cx, 7, S.AMBER, 1, "center", shadow=S.INK)
         if self.level.boss:
-            boss = self.boss or self.last_boss
             if self.boss_cleared:
-                txt = "БОСС ПОВЕРЖЕН" if self.boss_kind != "leviathan_final" else "ПРЕДВОДИТЕЛЬ РАНЕН"
+                txt = "ПРЕДВОДИТЕЛЬ РАНЕН" if self.boss_kind == "leviathan_final" else "БОСС ПОВЕРЖЕН"
                 col = S.HUD_GREEN
             elif self.boss is not None:
-                txt = f"{self.boss.name}  ФАЗА {getattr(self.boss, 'phase', 1)}/{getattr(self.boss, 'phases', 1)}"
+                boss = self.boss
+                txt = f"БОСС · ФАЗА {getattr(boss, 'phase', 1)}/{getattr(boss, 'phases', 1)}"
+                if getattr(boss, "is_leviathan", False):
+                    txt += " · УЯЗВИМ!" if boss.vulnerable else " · ЗАЩИЩЁН"
                 col = S.HUD_MAGENTA
             else:
-                txt = f"ТРЕВОГА: {self.level.boss_at - self.play_t:.1f}"
+                txt = f"ТРЕВОГА: {max(0.0, self.level.boss_at - self.play_t):.1f}"
                 col = S.HUD_RED if int(self.t * 6) % 2 == 0 else S.AMBER
-            font.draw(surf, txt, cx, 19, col, 1, "center", shadow=S.INK)
+        elif self.level.objective == "anomaly_survival":
+            txt = f"ВЫЖИТЬ · ОСТАЛОСЬ {math.ceil(self.survival_remaining)} С"
+            col = S.WHITE
+        elif self.level.objective == "defense":
+            txt = ("ЗАЩИТИТЬ МАЯК" if self.level.local == 11 else "ЗАЩИТИТЬ ОБЪЕКТ")
+            txt += f" · ЦЕЛЕЙ {self.targets_remaining}"
+            col = S.WHITE
+        elif self.level.objective == "escort":
+            txt = "ПРОВЕСТИ КОЛОННУ К ВЫХОДУ"
+            col = S.WHITE
         else:
-            font.draw(surf, objective_text, cx, 19, S.WHITE, 1, "center", shadow=S.INK)
+            txt = f"УНИЧТОЖИТЬ СТАЮ · ЦЕЛЕЙ {self.targets_remaining}"
+            col = S.WHITE
+        font.draw(surf, txt, cx, 19, col, 1, "center", shadow=S.INK)
 
-        # Boss health bar under the objective panel.
-        if self.boss is not None and getattr(self.boss, "alive", True):
-            b = self.boss
+        # Intervention sits in the reserved, separate middle row. Avoid the
+        # repeated narrative label once the boss is already in the arena.
+        if self.boss is None and not self.boss_cleared:
+            self.intervention.draw_overlay(surf, self)
+        b = self.boss
+        yy = 45
+        if b is not None and getattr(b, "alive", True):
             bw = 190
             bx = cx - bw // 2
-            chamfer_panel(surf, (bx - 5, 36, bw + 10, 22), S.VOID, 196, S.RED_DIM, 3, S.MAGENTA_DIM)
-            font.draw(surf, b.name, cx, 37, S.HUD_MAGENTA, 1, "center", shadow=S.INK)
-            bar(surf, bx, 47, bw, 4, b.hp / max(1.0, b.max_hp), S.MAGENTA, S.RED_DIM)
+            panel = pygame.Rect(bx - 6, yy - 3, bw + 12, 19)
+            chamfer_panel(surf, panel, S.VOID, 196, S.RED_DIM, 3, S.MAGENTA_DIM)
+            bar(surf, bx, yy, bw, 5, b.hp / max(1.0, b.max_hp), S.MAGENTA, S.RED_DIM)
             phases = max(1, int(getattr(b, "phases", 1)))
             cur = max(1, min(phases, int(getattr(b, "phase", 1))))
             for i in range(phases):
                 px = cx + (i - (phases - 1) * 0.5) * 10
-                py = 54
+                py = yy + 11
                 colp = S.AMBER_HOT if i + 1 == cur else (S.MAGENTA_DIM if i + 1 < cur else S.STEEL_DARK)
                 pygame.draw.polygon(surf, colp, [(px, py - 3), (px + 3, py), (px, py + 3), (px - 3, py)])
-            # Leviathan: vulnerability status.
-            if getattr(b, "is_leviathan", False):
-                vtxt = "УЯЗВИМ!" if getattr(b, "vulnerable", False) else "ЗАЩИЩЁН"
-                font.draw(surf, vtxt, cx, 60, S.AMBER if getattr(b, "vulnerable", False) else S.HUD_MUTED,
-                          1, "center", shadow=S.INK)
-
-        # Objective state bars (defense / escort).
-        yy = 76 if self.boss is not None else 40
-        if self.defense_target is not None:
-            t = self.defense_target
-            panel = pygame.Rect(cx - 108, yy, 216, 18)
+            yy += 20
+        elif self.level.objective == "anomaly_survival":
+            panel = pygame.Rect(cx - 108, yy - 2, 216, 11)
             chamfer_panel(surf, panel, S.VOID, 196, S.CYAN_DARK, 2, S.CYAN_DIM)
-            font.draw(surf, "МАЯК" if self.level.local == 11 else "ОБЪЕКТ КОЛОНИИ",
-                      panel.x + 6, panel.y + 2, S.CYAN, 1)
-            bar(surf, panel.x + 92, panel.y + 6, 116, 5, t.hp_ratio,
-                S.CYAN if t.hp_ratio > 0.3 else S.RED, S.CYAN_DARK)
-            font.draw(surf, f"{int(t.hp)}/{int(t.max_hp)}", panel.right - 6, panel.y + 2,
-                      S.WHITE, 1, "right")
-            yy += 21
-        if self.escort is not None:
-            e = self.escort
-            panel = pygame.Rect(cx - 108, yy, 216, 18)
+            bar(surf, panel.x + 5, yy + 1, 206, 4,
+                1.0 - self.survival_remaining / max(0.01, self.level.duration), S.CYAN, S.CYAN_DARK)
+            yy += 13
+        elif self.defense_target is not None or self.escort is not None:
+            target = self.defense_target if self.defense_target is not None else self.escort
+            label = "МАЯК" if self.level.local == 11 else ("ОБЪЕКТ" if self.defense_target else "КОЛОННА")
+            panel = pygame.Rect(cx - 120, yy - 2, 240, 16)
             chamfer_panel(surf, panel, S.VOID, 196, S.CYAN_DARK, 2, S.CYAN_DIM)
-            font.draw(surf, "КОЛОННА", panel.x + 6, panel.y + 2, S.CYAN, 1)
-            bar(surf, panel.x + 56, panel.y + 6, 92, 5, e.hp_ratio,
-                S.CYAN if e.hp_ratio > 0.3 else S.RED, S.CYAN_DARK)
-            font.draw(surf, f"{int(e.progress * 100)}%", panel.right - 6, panel.y + 2,
-                      S.WHITE, 1, "right")
-            yy += 21
+            font.draw(surf, label, panel.x + 6, yy + 1, S.CYAN, 1)
+            bar(surf, panel.x + 58, yy + 2, 106, 5, target.hp_ratio,
+                S.CYAN if target.hp_ratio > 0.3 else S.RED, S.CYAN_DARK)
+            value = f"{int(target.hp)}/{int(target.max_hp)}" if self.escort is None else f"{int(target.progress * 100)}%"
+            font.draw(surf, value, panel.right - 6, yy + 1, S.WHITE, 1, "right")
+            yy += 17
         if not self.level.boss and self.level.special_mod:
             spec = progression.ALIEN_MODS.get(self.level.special_mod)
             if spec and self.level.special_mod not in progression.alien_mods_owned(self.app.progress):
                 font.draw(surf, f"ОСОБАЯ ЦЕЛЬ: {spec.name}", cx, yy, S.CYAN, 1,
                           "center", shadow=S.INK)
 
-        # Intervention status.
-        self.intervention.draw_overlay(surf, self)
-
-        # Bottom-left weapon / beam status.
+        # Bottom plates: enough width for the beam label/cooldown; the control
+        # hint starts well to its right, outside the two-line radio strip.
         w_name = progression.weapon_name(self.player.weapon)
-        plate = pygame.Rect(3, S.HEIGHT - 22, 178, 17)
+        plate = pygame.Rect(3, S.HEIGHT - 22, 267, 17)
         chamfer_panel(surf, plate, S.VOID, 204, S.CYAN_DARK, 2, S.CYAN_DIM)
-        font.draw(surf, f"ОРУЖИЕ: {w_name}", 8, S.HEIGHT - 18, S.CYAN, 1, shadow=S.INK)
+        weapon_text = f"ОРУЖИЕ: {w_name}"
+        font.draw(surf, weapon_text, 8, S.HEIGHT - 18, S.CYAN, 1, shadow=S.INK)
         if self.player.weapon == "beam":
             bs = self.beam_state
+            bx = max(166, 8 + font.text_width(weapon_text, 1) + 9)
             if bs.recharging:
-                font.draw(surf, f"ПЕРЕЗАРЯДКА {bs.recharge_t:.1f}", plate.right + 6,
-                          S.HEIGHT - 18, S.AMBER, 1, shadow=S.INK)
+                font.draw(surf, f"КД {bs.recharge_t:.1f} С", bx, S.HEIGHT - 18, S.AMBER, 1, shadow=S.INK)
             else:
-                bar(surf, plate.right + 6, S.HEIGHT - 16, 62, 4, bs.charge_ratio,
+                bar(surf, bx, S.HEIGHT - 16, max(1, plate.right - bx - 6), 4, bs.charge_ratio,
                     S.RED if bs.charge_ratio < 0.25 else S.CYAN, S.CYAN_DARK)
-        # Ability hints.
-        hint = "1–5 ОРУЖИЕ   SHIFT РЫВОК   CTRL ТОЧНО   ESC ПАУЗА"
-        font.draw(surf, hint, S.WIDTH - 6, S.HEIGHT - 12, S.STEEL_MID, 1, "right", shadow=S.INK)
+        hint = "1–5 ОРУЖИЕ  SHIFT РЫВОК  CTRL ТОЧНО  ESC ПАУЗА"
+        font.draw(surf, hint, S.WIDTH - 6, S.HEIGHT - 18, S.STEEL_MID, 1, "right", shadow=S.INK)
 
-        # Radio ticker.
         if self.radio_line is not None:
             text, who = self.radio_line
             col = {"sova": S.CYAN, "pilot": S.AMBER, "shepherd": S.HUD_MAGENTA,
                    "static": S.HUD_MUTED}.get(who, S.WHITE)
             name = {"sova": "СОВА-9", "pilot": "СОЙКА", "shepherd": "ПРЕДВОДИТЕЛЬ",
                     "static": "СИГНАЛ"}.get(who, who)
-            yy = S.HEIGHT - 40
-            shade = pygame.Surface((S.WIDTH, 15), pygame.SRCALPHA)
+            yy = S.HEIGHT - 47
+            shade = pygame.Surface((S.WIDTH, 23), pygame.SRCALPHA)
             shade.fill((*S.VOID, 196))
             surf.blit(shade, (0, yy - 3))
             pygame.draw.line(surf, col, (0, yy - 3), (S.WIDTH, yy - 3))
             font.draw(surf, name, 10, yy, col, 1, shadow=S.INK)
             nx = 10 + font.text_width(name + " ", 1) + 4
-            font.draw(surf, text, nx, yy, S.WHITE, 1, shadow=S.INK)
+            max_w = S.WIDTH - nx - 10
+            lines = font.wrap(text, max_w, 1)
+            # Story lines fit two rows. If a custom line is longer, show an
+            # explicit continuation ellipsis rather than drawing over controls.
+            if len(lines) > 2:
+                lines[1] = lines[1][:-3] + "..."
+            for i, line in enumerate(lines[:2]):
+                font.draw(surf, line, nx, yy + i * 10, S.WHITE, 1, shadow=S.INK)
 
     def _draw_overlays(self, surf: pygame.Surface) -> None:
         if self.boss_warn > 0 and self.state == "play" and self.boss is not None:
@@ -1496,12 +1632,7 @@ class Chapter2BattleScene(Scene):
             cpos = self.cursor_screen()
             if cpos is not None:
                 art.draw_crosshair(surf, cpos.x, cpos.y, self.t, S.CYAN)
-        if self.boss is not None and getattr(self.boss, "alive", True):
-            AA.draw_offscreen_pointer(surf, self.camera, self.boss.pos, S.MAGENTA, self.arena_time)
-        if self.defense_target is not None and self.defense_target.alive:
-            AA.draw_offscreen_pointer(surf, self.camera, self.defense_target.pos, S.CYAN, self.arena_time)
-        if self.escort is not None and self.escort.alive and not self.escort.arrived:
-            AA.draw_offscreen_pointer(surf, self.camera, self.escort.pos, S.CYAN, self.arena_time)
+        self._draw_target_pointer(surf)
         self._draw_overlays(surf)
 
     def draw_overlay(self, surf: pygame.Surface) -> None:

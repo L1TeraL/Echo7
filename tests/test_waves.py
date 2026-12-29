@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import random
+
 from game import settings as S
 from game.waves import LEVEL_BY_INDEX, Spawner
 
@@ -133,3 +135,49 @@ def test_beats_never_exceed_the_enemy_cap() -> None:
     for _ in range(20):
         spawner.beat(ctx)
     assert len(ctx.enemy_spawns) <= 2
+
+
+def test_early_flight_and_enemy_encounters_are_fixed_across_seeds() -> None:
+    class RecordingCtx(DummyCtx):
+        def __init__(self):
+            super().__init__()
+            self.positions = []
+
+        def spawn_enemy(self, kind, x, y=None):
+            super().spawn_enemy(kind, x, y)
+            self.positions.append(x)
+
+    for seed in range(10):
+        spawner = Spawner(LEVEL_BY_INDEX[1], random.Random(seed))
+        ctx = RecordingCtx()
+        for _ in range(100):
+            spawner.update(0.05, ctx, False)
+        assert ctx.meteors[0][:2] == (S.WIDTH * 0.5, "small")
+        assert ctx.meteors[1][:2] == (S.WIDTH * 0.3, "small")
+        assert ctx.meteors[0][3] == ctx.meteors[1][3] == 0
+        for index, kind in ((2, "seeker"), (3, "herald")):
+            spawner = Spawner(LEVEL_BY_INDEX[index], random.Random(seed))
+            ctx = RecordingCtx()
+            for _ in range(60):
+                spawner.update(0.05, ctx, False)
+            assert ctx.enemy_spawns[0] == kind
+            assert ctx.positions[0] == S.WIDTH * 0.5
+
+
+def test_early_beats_cannot_introduce_enemy_before_its_lesson() -> None:
+    class HeraldRoll(random.Random):
+        def random(self):
+            return 0.99  # forces the herald branch of the old random beat
+
+    for index in (2, 3):
+        spawner = Spawner(LEVEL_BY_INDEX[index], HeraldRoll(1))
+        ctx = DummyCtx()
+        spawner.beat(ctx)
+        assert ctx.enemy_spawns == []  # fixed opening must happen first
+        spawner.opening_index = len(spawner.level.opening)
+        spawner.beat(ctx)
+        if index == 2:
+            assert ctx.enemy_spawns == ["seeker"]
+        else:
+            assert ctx.enemy_spawns == ["herald", "herald"]
+    assert [LEVEL_BY_INDEX[i].duration for i in (1, 2, 3)] == [30, 36, 38]

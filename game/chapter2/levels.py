@@ -20,7 +20,7 @@ class Ch2LevelConfig:
     local: int                     # chapter-local watch 1..14
     name: str
     tagline: str
-    duration: float
+    duration: float                    # exact survival time for anomaly_survival
     objective: str = "standard"    # standard | defense | escort | anomaly_survival
     tier: float = 1.0
     player_hull: float = 82.0

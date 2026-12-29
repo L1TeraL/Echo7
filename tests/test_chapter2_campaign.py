@@ -50,6 +50,9 @@ def _solve_battle(scene: battle.Chapter2BattleScene) -> None:
         scene.enemies.clear()
         if scene.escort is not None:
             scene.escort.progress = 0.99999
+        if scene.level.objective == "anomaly_survival":
+            # This watch requires surviving the clock, not emptying the swarm.
+            scene.play_t = scene.level.duration
         scene.update(1 / 60)
         if scene.state != "cleared" and scene.escort is not None:
             scene.escort.progress = 1.0
@@ -171,7 +174,7 @@ def test_old_completed_chapter_one_save_migrates_to_chapter_two(tmp_path) -> Non
         "station_upgrades": {"oxygen": 2, "manipulator": 2, "circuit": 1},
     }), encoding="utf-8")
     data = save_mod.load(str(path))
-    assert data["version"] == save_mod.SAVE_VERSION == 5
+    assert data["version"] == save_mod.SAVE_VERSION == 6
     assert data["unlocked"] == 13
     assert data["chapter"] == 2
     assert data["chapters_completed"] == [1]
@@ -252,7 +255,7 @@ def test_saving_does_not_serialize_runtime_summary(app) -> None:
     with open(save_path, "r", encoding="utf-8") as fh:
         raw = json.load(fh)
     assert "last_watch_summary" not in raw
-    assert raw["version"] == 5
+    assert raw["version"] == save_mod.SAVE_VERSION == 6
 
 
 # ---------------------------------------------------------------------------

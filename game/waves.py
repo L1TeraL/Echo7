@@ -224,6 +224,7 @@ class Spawner:
         self.boss_spawned = False
         self.stopped = False
         self.opening_index = 0
+        self.meteor_count = 0
 
     # ------------------------------------------------------------------
     def update(self, dt: float, ctx, boss_active: bool) -> None:
@@ -277,6 +278,15 @@ class Spawner:
         size = self.meteor_size()
         speed = self.rng.uniform(44, 64) * S.WORLD_SCALE * self.level.speed
         drift = self.rng.uniform(-14, 14) * S.WORLD_SCALE
+        if self.level.index == 1 and self.meteor_count < 2:
+            # First flight lesson is reproducible and centred, before the
+            # random stream introduces larger or drifting meteors. Keep RNG
+            # consumption unchanged so later waves remain seeded as before.
+            x = S.WIDTH * (0.50 if self.meteor_count == 0 else 0.30)
+            size = "small"
+            drift = 0.0
+            speed = 44 * S.WORLD_SCALE * self.level.speed
+        self.meteor_count += 1
         ctx.spawn_meteor(x, size, speed=speed, drift=drift)
 
     def elite_chance(self) -> float:
@@ -320,6 +330,10 @@ class Spawner:
             weights = list(self.level.enemy_weights.values())
             kind = self.rng.choices(kinds, weights=weights, k=1)[0]
         x = self.rng.uniform(47, S.WIDTH - 47)
+        if fixed and self.level.index in (2, 3) and self.opening_index == 1:
+            # The first seeker/herald is explicitly visible near the middle
+            # instead of potentially emerging at a far edge of the screen.
+            x = S.WIDTH * 0.5
         elite = None if fixed else self.roll_elite(ctx, kind)
         if elite is None:
             ctx.spawn_enemy(kind, x)
@@ -333,6 +347,10 @@ class Spawner:
     def beat(self, ctx) -> None:
         """Occasional set-piece: a meteor shower or a small squadron."""
         roll = self.rng.random()
+        # Early tutorials introduce one kind at a time. A standard beat is
+        # not allowed to introduce a kind before its fixed encounter.
+        if self.level.index <= 3 and self.opening_index < len(self.level.opening):
+            return
         if roll < 0.4:
             for i in range(4):
                 x = 100 + i * 147 + self.rng.uniform(-17, 17)
@@ -345,7 +363,12 @@ class Spawner:
         slots = max(0, self.level.max_enemies - len(ctx.enemies))
         if slots <= 0:
             return
-        if roll < 0.7:
+        if self.level.index <= 3:
+            if not self.level.enemy_weights:
+                return
+            if self.level.index == 2:
+                slots = min(slots, 1)
+        if roll < 0.7 or (self.level.index <= 3 and "herald" not in self.level.enemy_weights):
             for i in range(min(3, slots)):
                 ctx.spawn_enemy("seeker", 150 + i * 167)
             ctx.radio("ГРУППА ЖНЕЦОВ НА ПОДХОДЕ.", "sova")
