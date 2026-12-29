@@ -13,6 +13,7 @@ import random
 import pygame
 
 from .. import art
+from .. import palette as P
 from .. import settings as S
 from ..arena import ARENA_ANCHOR, ARENA_BOUNDS
 from ..fx import Ring
@@ -21,6 +22,8 @@ from . import art as A2
 # ---------------------------------------------------------------------------
 # Shared helpers
 # ---------------------------------------------------------------------------
+
+_mix = P.mix
 
 
 def _clamp_arena(pos, margin: float = 24.0) -> None:
@@ -450,18 +453,47 @@ class ArmoredFortress(Ch2Boss):
     def draw(self, surf: pygame.Surface) -> None:
         x, y = int(self.pos.x), int(self.pos.y)
         pulse = 0.5 + 0.5 * math.sin(self.t * 2.4)
-        # Massive shell body.
-        art.blit_glow(surf, x, y, 118, S.MAGENTA if self.weak_open else S.STEEL_DARK, 34)
-        pygame.draw.ellipse(surf, S.STEEL_DARK, (x - 96, y - 76, 192, 166))
-        pygame.draw.ellipse(surf, S.INK, (x - 96, y - 76, 192, 166), 2)
+        # Massive shell body with hard ink silhouette and beveled plates.
+        art.blit_glow(surf, x, y, 108, S.MAGENTA if self.weak_open else S.STEEL_DARK, 30)
+        pygame.draw.ellipse(surf, S.INK, (x - 99, y - 79, 198, 172))
+        pygame.draw.ellipse(surf, P.STEEL[1], (x - 96, y - 76, 192, 166))
+        pygame.draw.ellipse(surf, S.STEEL_DARK, (x - 88, y - 68, 176, 150))
+        pygame.draw.arc(surf, S.STEEL_MID, (x - 92, y - 72, 184, 156), 3.35, 5.65, 3)
+        pygame.draw.arc(surf, P.RED[1], (x - 84, y - 62, 168, 136), 0.2, 1.25, 2)
+        # Segmented dorsal plates and rivet line.
+        for k in range(5):
+            px = x - 68 + k * 34
+            py = y - 62 + int(abs(k - 2) * 5)
+            pygame.draw.polygon(surf, S.STEEL_DARK, [(px, py), (px + 26, py + 2), (px + 22, py + 16), (px + 4, py + 15)])
+            pygame.draw.lines(surf, S.STEEL_MID, False, [(px, py), (px + 26, py + 2)], 1)
+            surf.fill(S.AMBER_DIM if k % 2 == 0 else S.CYAN_DARK, (px + 11, py + 7, 3, 2))
+        # Exposed organic tissue beneath the inner cavity.
+        pygame.draw.ellipse(surf, P.RED[1], (x - 58, y - 28, 116, 88))
+        pygame.draw.ellipse(surf, S.INK, (x - 58, y - 28, 116, 88), 2)
+        for k in range(5):
+            a = self.t * 0.5 + k * 1.25
+            vx0, vy0 = x + math.cos(a) * 24, y + 14 + math.sin(a) * 16
+            vx1, vy1 = x + math.cos(a) * 50, y + 14 + math.sin(a) * 34
+            pygame.draw.line(surf, P.RED[2], (int(vx0), int(vy0)), (int(vx1), int(vy1)), 1)
         # Organic core visible as layers are destroyed.
         core_col = S.RED if self.weak_open else S.RED_DIM
         core_r = 42 + self.armor_layers_destroyed * 8
-        pygame.draw.circle(surf, S.INK, (x, y + 10), core_r)
+        pygame.draw.circle(surf, S.INK, (x, y + 10), core_r + 2)
+        pygame.draw.circle(surf, P.VIOLET[0], (x, y + 10), core_r)
         pygame.draw.circle(surf, core_col, (x, y + 10), core_r, 3)
+        # Pulsing inner maw / core orb.
+        pygame.draw.circle(surf, S.INK, (x, y + 10), max(8, int(16 + 4 * pulse)))
         pygame.draw.circle(surf, S.AMBER_HOT if self.weak_open else S.AMBER_DIM,
-                           (x, y + 10), max(3, int(10 + 5 * pulse)))
-        # Remaining armor plates as thick chitin arcs.
+                           (x, y + 10), max(4, int(11 + 4 * pulse)))
+        pygame.draw.circle(surf, S.WHITE if self.weak_open and pulse > 0.5 else S.AMBER,
+                           (x, y + 10), max(2, int(5 + 2 * pulse)))
+        # Inner jaw teeth ring.
+        for k in range(8):
+            a = self.t * 0.4 + math.tau * k / 8
+            t0 = (x + math.cos(a) * (core_r - 8), y + 10 + math.sin(a) * (core_r - 8))
+            t1 = (x + math.cos(a) * (core_r - 1), y + 10 + math.sin(a) * (core_r - 1))
+            pygame.draw.line(surf, S.STEEL_MID, (int(t0[0]), int(t0[1])), (int(t1[0]), int(t1[1])), 2)
+        # Remaining armor plates as thick chitin arcs with ink borders + rivets.
         for i, hp in enumerate(self.armor_layers):
             rr = 72 + i * 14
             col = S.STEEL_MID if i == 0 else S.STEEL
@@ -469,9 +501,28 @@ class ArmoredFortress(Ch2Boss):
             for k in range(arcs):
                 a0 = self.t * (0.10 + 0.03 * i) * (1 if i % 2 == 0 else -1) + math.tau * k / arcs
                 a1 = a0 + math.tau / arcs * 0.80
+                pygame.draw.arc(surf, S.INK, (x - rr - 2, y - rr + 6, (rr + 2) * 2, (rr + 2) * 2),
+                                a0 - 0.04, a1 + 0.04, 8)
                 pygame.draw.arc(surf, col, (x - rr, y - rr + 8, rr * 2, rr * 2), a0, a1, 6)
-                pygame.draw.arc(surf, S.CYAN_DARK, (x - rr - 4, y - rr + 4, (rr + 4) * 2, (rr + 4) * 2),
+                pygame.draw.arc(surf, _mix(col, S.WHITE, 0.35),
+                                (x - rr - 4, y - rr + 4, (rr + 4) * 2, (rr + 4) * 2),
                                 a0, a1, 1)
+                mid_a = (a0 + a1) * 0.5
+                rx, ry = int(x + math.cos(mid_a) * (rr + 2)), int(y + 8 + math.sin(mid_a) * (rr + 2))
+                surf.fill(S.AMBER_DIM if k % 2 else S.STEEL, (rx, ry, 2, 2))
+                if hp < 60:
+                    # Damage cracks across the plate.
+                    ex, ey = int(x + math.cos(mid_a + 0.18) * (rr - 6)), int(y + 8 + math.sin(mid_a + 0.18) * (rr - 6))
+                    pygame.draw.line(surf, S.INK, (rx, ry), (ex, ey), 2)
+                    pygame.draw.line(surf, S.AMBER, (rx, ry), (ex, ey), 1)
+        # Eye cluster on the upper shell (red/amber alert lights).
+        for side in (-1, 1):
+            ex, ey = x + side * 38, y - 44
+            pygame.draw.circle(surf, S.INK, (ex, ey), 7)
+            pygame.draw.circle(surf, S.STEEL_DARK, (ex, ey), 5)
+            pygame.draw.circle(surf, S.AMBER_HOT if self.weak_open and int(self.t * 6) % 2 else S.RED,
+                               (ex, ey), 3)
+            surf.fill(S.WHITE, (ex - 1, ey - 1, 1, 1))
         # Limb silhouettes.
         for i, side in enumerate((-1, 1)):
             base = (x + side * 78, y + 28)
@@ -479,8 +530,18 @@ class ArmoredFortress(Ch2Boss):
                      y - 24 + 16 * math.cos(self.t * 1.5 + i))
             tip = (x + side * (140 + 18 * math.sin(self.t * 2.1 + i)),
                    y + 62 + 14 * math.cos(self.t * 2.4 + i))
-            pygame.draw.lines(surf, S.STEEL_DARK, False, [base, elbow, tip], 8)
+            pygame.draw.lines(surf, S.INK, False, [base, elbow, tip], 10)
+            pygame.draw.lines(surf, S.STEEL_DARK, False, [base, elbow, tip], 7)
             pygame.draw.lines(surf, S.STEEL_MID, False, [base, elbow, tip], 2)
+            pygame.draw.circle(surf, S.INK, (int(elbow[0]), int(elbow[1])), 7)
+            pygame.draw.circle(surf, S.STEEL_MID, (int(elbow[0]), int(elbow[1])), 5)
+            pygame.draw.circle(surf, S.AMBER_DIM, (int(elbow[0]), int(elbow[1])), 2)
+            # Three claw talons at the limb tip.
+            for j in (-1, 0, 1):
+                ang = math.atan2(tip[1] - elbow[1], tip[0] - elbow[0]) + j * 0.35
+                t2 = (tip[0] + math.cos(ang) * 16, tip[1] + math.sin(ang) * 16)
+                pygame.draw.line(surf, S.INK, (int(tip[0]), int(tip[1])), (int(t2[0]), int(t2[1])), 4)
+                pygame.draw.line(surf, S.STEEL, (int(tip[0]), int(tip[1])), (int(t2[0]), int(t2[1])), 2)
             pygame.draw.circle(surf, S.AMBER_DIM, (int(tip[0]), int(tip[1])), 6, 1)
         # Weak point aperture marker.
         if self.weak_open:
@@ -625,24 +686,64 @@ class DistorterFragment:
         if not self.alive:
             return
         x, y = int(self.pos.x), int(self.pos.y)
-        # Energy tether to the core.
-        pygame.draw.line(surf, S.MAGENTA_DIM, (x, y), (int(self.parent.pos.x), int(self.parent.pos.y)), 1)
+        px, py = int(self.parent.pos.x), int(self.parent.pos.y)
+        edge = S.CYAN if not self.parent.core_vulnerable else S.MAGENTA
         pulse = 0.5 + 0.5 * math.sin(self.t * 4.0)
-        art.blit_glow(surf, x, y, 34, S.CYAN if not self.parent.core_vulnerable else S.MAGENTA, 38)
+        # Crackling energy tether to the core (jagged segments, not a blur).
+        import random as _r
+        rng = _r.Random(int(self.t * 30) + id(self) % 97)
+        steps = 5
+        pts_line = [(x, y)]
+        for k in range(1, steps):
+            u = k / steps
+            bx = x + (px - x) * u
+            by = y + (py - y) * u
+            pts_line.append((int(bx + rng.uniform(-5, 5)), int(by + rng.uniform(-5, 5))))
+        pts_line.append((px, py))
+        pygame.draw.lines(surf, S.INK, False, pts_line, 3)
+        pygame.draw.lines(surf, _mix(edge, P.VOID[1], 0.25), False, pts_line, 1)
+        art.blit_glow(surf, x, y, 28, edge, 34)
+        # Crystalline shield fragment: hard ink silhouette + facets.
         pts = []
         for i in range(6):
-            a = self.t * 0.4 + math.tau * i / 6
-            r = self.radius * (0.82 + 0.18 * math.sin(a * 3 + self.t * 2))
+            a = self.t * 0.35 + math.tau * i / 6
+            r = self.radius * (0.84 + 0.18 * math.sin(a * 3 + self.t * 2))
             pts.append((x + math.cos(a) * r, y + math.sin(a) * r))
-        pygame.draw.polygon(surf, S.STEEL_DARK, [(int(a), int(b)) for a, b in pts])
-        pygame.draw.polygon(surf, S.CYAN, [(int(a), int(b)) for a, b in pts], 2)
-        pygame.draw.circle(surf, S.WHITE if pulse > 0.5 else S.CYAN, (x, y), 4 + int(pulse * 2))
+        ipts = [(int(a), int(b)) for a, b in pts]
+        pygame.draw.polygon(surf, S.INK, [(a + (1 if a >= x else -1), b + (1 if b >= y else -1)) for a, b in ipts])
+        pygame.draw.polygon(surf, P.STEEL[1], ipts)
+        # Lit upper-left facet and dark lower-right facet.
+        _poly = pygame.draw.polygon
+        _poly(surf, P.STEEL[2], [ipts[0], ipts[1], (x, y), ipts[5]])
+        _poly(surf, P.STEEL[2], [ipts[0], ipts[1], (x, y), ipts[5]])
+        _poly(surf, P.STEEL[1], [ipts[2], ipts[3], ipts[4], (x, y)])
+        pygame.draw.polygon(surf, edge, ipts, 2)
+        # Cracks spreading as the guard weakens.
+        cracks = 0 if self.hp_ratio > 0.66 else (1 if self.hp_ratio > 0.33 else 2)
+        for k in range(cracks):
+            a = 0.7 + k * 1.9 + self.index_angle * 0.3 if hasattr(self, "index_angle") else 0.7 + k * 1.9
+            ex, ey = x + math.cos(a) * self.radius * 0.7, y + math.sin(a) * self.radius * 0.7
+            pygame.draw.line(surf, S.INK, (x, y), (int(ex), int(ey)), 2)
+            pygame.draw.line(surf, S.AMBER, (x, y), (int(ex), int(ey)), 1)
+        # Core orb + armour clamp.
+        pygame.draw.circle(surf, S.INK, (x, y), 7 + int(pulse * 2))
+        pygame.draw.circle(surf, edge, (x, y), 5 + int(pulse))
+        pygame.draw.circle(surf, S.WHITE if pulse > 0.35 else edge, (x, y), 2 + int(pulse))
+        for k in range(3):
+            a = self.t * 1.3 + math.tau * k / 3
+            pygame.draw.line(surf, S.STEEL_MID,
+                             (x + math.cos(a) * 9, y + math.sin(a) * 9),
+                             (x + math.cos(a) * 12, y + math.sin(a) * 12), 1)
         if self.hp_ratio < 1.0:
-            w = int(self.radius * 1.6)
-            pygame.draw.rect(surf, S.INK, (x - w // 2, y - int(self.radius) - 10, w, 3))
-            pygame.draw.rect(surf, S.CYAN, (x - w // 2, y - int(self.radius) - 10, int(w * self.hp_ratio), 3))
+            w = int(self.radius * 1.7)
+            pygame.draw.rect(surf, S.INK, (x - w // 2 - 1, y - int(self.radius) - 11, w + 2, 5))
+            pygame.draw.rect(surf, S.STEEL_DARK, (x - w // 2, y - int(self.radius) - 10, w, 3))
+            seg = max(1, int(w * self.hp_ratio))
+            for k in range(0, seg, 4):
+                surf.fill(edge, (x - w // 2 + k, y - int(self.radius) - 10, min(3, seg - k), 3))
         if self.flash > 0.0:
-            art.blit_glow(surf, x, y, 32, S.WHITE, int(260 * self.flash))
+            pygame.draw.circle(surf, S.WHITE, (x, y), int(self.radius) + 2, 2)
+            art.blit_glow(surf, x, y, 26, S.WHITE, int(180 * self.flash))
 
 
 class SpaceDistorter(Ch2Boss):
@@ -794,31 +895,92 @@ class SpaceDistorter(Ch2Boss):
     def draw(self, surf: pygame.Surface) -> None:
         x, y = int(self.pos.x), int(self.pos.y)
         pulse = 0.5 + 0.5 * math.sin(self.t * 3.0)
-        # Energy links to live fragments.
-        for fragment in self.fragments:
-            if fragment.alive:
-                pygame.draw.line(surf, S.MAGENTA_DIM, (x, y), (int(fragment.pos.x), int(fragment.pos.y)), 2)
+        # Energy links to live fragments (twisted pair with a bright travelling pip).
+        for fi, fragment in enumerate(self.fragments):
+            if not fragment.alive:
+                continue
+            fx, fy = int(fragment.pos.x), int(fragment.pos.y)
+            midx = (x + fx) // 2 + int(math.sin(self.t * 3.0 + fi) * 9)
+            midy = (y + fy) // 2 + int(math.cos(self.t * 2.4 + fi) * 9)
+            pygame.draw.lines(surf, S.INK, False, [(x, y), (midx, midy), (fx, fy)], 3)
+            pygame.draw.lines(surf, S.MAGENTA_DIM, False, [(x, y), (midx, midy), (fx, fy)], 1)
+            u = (self.t * 0.8 + fi * 0.27) % 1.0
+            if u < 0.5:
+                px = x + (midx - x) * (u * 2)
+                py = y + (midy - y) * (u * 2)
+            else:
+                px = midx + (fx - midx) * ((u - 0.5) * 2)
+                py = midy + (fy - midy) * ((u - 0.5) * 2)
+            surf.fill(S.WHITE, (int(px), int(py), 2, 2))
+        # Shattered-space halo arcs around the core.
+        for k in range(4):
+            rr = 58 + k * 9 + int(3 * math.sin(self.t * 2.0 + k))
+            a0 = self.t * (0.8 + k * 0.17) + k * 1.3
+            pygame.draw.arc(surf, S.MAGENTA_DIM if k % 2 else P.VIOLET[2],
+                            (x - rr, y - rr, rr * 2, rr * 2), a0, a0 + 1.05, 1)
         # Core.
         if self.core_vulnerable:
-            art.blit_glow(surf, x, y, 74, S.AMBER, int(54 + 26 * pulse))
-            pygame.draw.circle(surf, S.INK, (x, y), 34)
+            art.blit_glow(surf, x, y, 68, S.AMBER, int(44 + 22 * pulse))
+            pygame.draw.circle(surf, S.INK, (x, y), 36)
+            pygame.draw.circle(surf, P.VIOLET[0], (x, y), 34)
+            # Organic iris petals around the exposed core.
+            for k in range(6):
+                a = self.t * 1.2 + math.tau * k / 6
+                p0 = (x + math.cos(a) * 16, y + math.sin(a) * 16)
+                p1 = (x + math.cos(a - 0.32) * 35, y + math.sin(a - 0.32) * 35)
+                p2 = (x + math.cos(a + 0.32) * 35, y + math.sin(a + 0.32) * 35)
+                _poly = pygame.draw.polygon
+                _poly(surf, S.INK, [(int(p0[0]) + (1 if p0[0] >= x else -1), int(p0[1]) + (1 if p0[1] >= y else -1)),
+                                    (int(p1[0]) + (1 if p1[0] >= x else -1), int(p1[1]) + (1 if p1[1] >= y else -1)),
+                                    (int(p2[0]) + (1 if p2[0] >= x else -1), int(p2[1]) + (1 if p2[1] >= y else -1))])
+                _poly(surf, S.AMBER_DIM if k % 2 else S.MAGENTA, [(int(p0[0]), int(p0[1])),
+                                                                 (int(p1[0]), int(p1[1])),
+                                                                 (int(p2[0]), int(p2[1]))])
+                pygame.draw.line(surf, S.INK, (int(p0[0]), int(p0[1])), (int(p1[0]), int(p1[1])), 2)
+                pygame.draw.line(surf, S.AMBER, (int(p0[0]), int(p0[1])), (int(p1[0]), int(p1[1])), 1)
             pygame.draw.circle(surf, S.AMBER, (x, y), 34, 3)
-            pygame.draw.circle(surf, S.WHITE if pulse > 0.45 else S.AMBER_HOT, (x, y), 18 + int(pulse * 4))
-            A2.draw_telegraph_ring(surf, (x, y), 46, S.AMBER, self.t, 2)
+            pygame.draw.circle(surf, S.INK, (x, y), 18 + int(pulse * 3))
+            pygame.draw.circle(surf, S.AMBER_HOT, (x, y), 15 + int(pulse * 3))
+            pygame.draw.circle(surf, S.WHITE if pulse > 0.35 else S.AMBER_HOT, (x, y), 8 + int(pulse * 3))
+            # Cracked pupil slit.
+            pygame.draw.ellipse(surf, S.INK, (x - 3, y - 15, 6, 30))
+            pygame.draw.ellipse(surf, S.WHITE, (x - 1, y - 8, 2, 6))
+            A2.draw_telegraph_ring(surf, (x, y), 48, S.AMBER, self.t, 2)
         else:
-            art.blit_glow(surf, x, y, 70, S.CYAN, 46)
-            pygame.draw.circle(surf, S.STEEL_DARK, (x, y), 34)
-            pygame.draw.circle(surf, S.CYAN, (x, y), 34, 3)
+            art.blit_glow(surf, x, y, 62, S.CYAN, 36)
+            pygame.draw.circle(surf, S.INK, (x, y), 37)
+            pygame.draw.circle(surf, P.STEEL[1], (x, y), 35)
+            pygame.draw.circle(surf, S.STEEL_MID, (x, y), 34, 1)
+            # Armoured cage plates: hexagonal shield seal.
+            for k in range(6):
+                a = self.t * 0.35 + math.tau * k / 6
+                a1 = a + math.tau / 6 * 0.78
+                pts = [(x + math.cos(a) * 25, y + math.sin(a) * 25),
+                       (x + math.cos(a) * 35, y + math.sin(a) * 35),
+                       (x + math.cos(a1) * 35, y + math.sin(a1) * 35),
+                       (x + math.cos(a1) * 25, y + math.sin(a1) * 25)]
+                pygame.draw.polygon(surf, S.STEEL_DARK, [(int(a2), int(b2)) for a2, b2 in pts])
+                pygame.draw.polygon(surf, S.CYAN_DIM, [(int(a2), int(b2)) for a2, b2 in pts], 1)
+                surf.fill(S.CYAN, (int(x + math.cos(a + 0.2) * 31), int(y + math.sin(a + 0.2) * 31), 2, 2))
             for k in range(3):
                 a = self.t * 1.2 + math.tau * k / 3
                 pygame.draw.arc(surf, S.CYAN, (x - 44, y - 44, 88, 88), a, a + 1.2, 2)
-            pygame.draw.circle(surf, S.WHITE, (x, y), 8)
+            pygame.draw.circle(surf, S.INK, (x, y), 12)
+            pygame.draw.circle(surf, S.CYAN, (x, y), 8)
+            pygame.draw.circle(surf, S.WHITE, (x - 2, y - 2), 2)
+            pygame.draw.line(surf, S.INK, (x - 10, y + 2), (x + 10, y - 2), 2)
+            pygame.draw.line(surf, S.CYAN, (x - 9, y + 2), (x + 9, y - 2), 1)
         for fragment in self.fragments:
             fragment.draw(surf)
         if self.invuln_t > 0.0:
-            pygame.draw.circle(surf, S.CYAN, (x, y), 72 + int(5 * pulse), 2)
+            rr = 72 + int(5 * pulse)
+            pygame.draw.circle(surf, S.CYAN, (x, y), rr, 2)
+            for k in range(8):
+                a = self.t * 2.0 + math.tau * k / 8
+                surf.fill(S.WHITE, (int(x + math.cos(a) * rr), int(y + math.sin(a) * rr), 2, 2))
         if self.flash > 0.0:
-            art.blit_glow(surf, x, y, 58, S.WHITE, int(250 * self.flash))
+            pygame.draw.circle(surf, S.WHITE, (x, y), 40, 2)
+            art.blit_glow(surf, x, y, 50, S.WHITE, int(170 * self.flash))
 
 
 # ---------------------------------------------------------------------------
@@ -888,9 +1050,14 @@ class LeviathanSegment:
         self.parent.damage(amount, ctx, hit_pos=hit_pos, damage_type=damage_type)
 
     def draw(self, surf: pygame.Surface) -> None:
+        body = self.parent.body
+        ref = self.parent.pos if self.index == 0 else body[self.index - 1].pos
+        nxt = self.pos
+        angle = math.atan2(self.pos.y - ref.y, self.pos.x - ref.x)
         A2.draw_leviathan_segment(surf, self.pos, self.radius, self.parent.t,
                                   head=False, flash=self.flash,
-                                  wounded=self.parent.wounded, index=self.index + 1)
+                                  wounded=self.parent.wounded, index=self.index + 1,
+                                  angle=angle)
 
 
 class LeviathanLeader(Ch2Boss):
@@ -1292,8 +1459,14 @@ class LeviathanLeader(Ch2Boss):
         for seg in reversed(self.body):
             seg.draw(surf)
         x, y = int(self.pos.x), int(self.pos.y)
+        if self.body:
+            prev = self.body[0].pos
+            head_angle = math.atan2(self.pos.y - prev.y, self.pos.x - prev.x)
+        else:
+            head_angle = -math.pi / 2
         A2.draw_leviathan_segment(surf, self.pos, self.head_radius, self.t, head=True,
-                                  flash=self.flash, wounded=self.wounded, index=0)
+                                  flash=self.flash, wounded=self.wounded, index=0,
+                                  angle=head_angle)
         if self.vulnerable and self.alive and not self.retreated:
             # Readable vulnerable core on the head and nearest segments.
             pulse = 0.5 + 0.5 * math.sin(self.t * 8.0)

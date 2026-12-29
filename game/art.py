@@ -335,10 +335,13 @@ def _ship_base(lean: int = 0) -> pygame.Surface:
 @lru_cache(maxsize=96)
 def _ship_tilted(lean: int, tilt_deg: int) -> pygame.Surface:
     base = _ship_base(lean)
-    if tilt_deg == 0:
+    tilt = int(round(tilt_deg))
+    if tilt == 0:
         return base
     # Positive tilt turns the nose towards screen-right (clockwise).
-    return pygame.transform.rotozoom(base, -tilt_deg, 1.0)
+    # ``rotate`` is nearest-neighbour and keeps the pixel edges razor sharp;
+    # ``rotozoom`` would resample with bilinear filtering and soften the hull.
+    return pygame.transform.rotate(base, -tilt)
 
 
 def ship(lean: int = 0, tilt_deg: float = 0.0) -> pygame.Surface:
@@ -1404,14 +1407,15 @@ def build_sky(accent: tuple[int, int, int] = S.NEBULA_A, seed: int = 1,
               clear_center: bool = False, watch: bool = False) -> pygame.Surface:
     """Pre-rendered deep-space backdrop: gradient, fBm nebula and dust.
 
-    The nebula is generated at 160x90 and smoothly enlarged, so it stays
-    cheap while the starfield, planet and foreground keep the pixel grid.
+    The nebula is generated at 320x180 and enlarged with nearest-neighbour
+    scaling, so cloud edges stay on the pixel grid instead of being softened
+    by bilinear filtering.
     ``watch=True`` builds a calmer, much darker variant for the night watches:
     deep blue space with deep-violet clouds, deliberately low-contrast and
     with no hot cores, hero-star halos, sun or bright galactic streak
     competing with meteors, enemies and bullets.
     """
-    lw, lh = 160, 90
+    lw, lh = 320, 180
     clouds = _fbm_grid(lw, lh, seed, octaves=5, cells=3)
     detail = _fbm_grid(lw, lh, seed + 77, octaves=4, cells=5)
     low = pygame.Surface((lw, lh), 0, 32)
@@ -1457,7 +1461,7 @@ def build_sky(accent: tuple[int, int, int] = S.NEBULA_A, seed: int = 1,
             col = P.mix(col, P.DUST, dust * (0.64 if watch else 0.62))
             low.set_at((x, y), col)
 
-    sky = pygame.transform.smoothscale(low, (S.WIDTH, S.HEIGHT))
+    sky = pygame.transform.scale(low, (S.WIDTH, S.HEIGHT))
 
     # Ordered 4x4 dither: a fine pixel texture that also breaks up banding in
     # the large nebula gradients.  Additive values stay in the 0..3 range.
@@ -1499,7 +1503,7 @@ def build_sky(accent: tuple[int, int, int] = S.NEBULA_A, seed: int = 1,
                             (x, y),
                             (min(255, int(v * 1.14)), min(255, int(v * 1.04)), min(255, int(v))),
                         )
-    sky.blit(pygame.transform.smoothscale(band_low, (S.WIDTH, S.HEIGHT)), (0, 0),
+    sky.blit(pygame.transform.scale(band_low, (S.WIDTH, S.HEIGHT)), (0, 0),
              special_flags=pygame.BLEND_RGB_ADD)
 
     # A handful of brighter knots keeps the nebula from looking like a wash.
@@ -1613,8 +1617,8 @@ def build_sky_ext(accent: tuple[int, int, int] = S.NEBULA_A, seed: int = 1,
     ox, oy = int(ox), int(oy)
     if (fw, fh, ox, oy) == (S.WIDTH, S.HEIGHT, 0, 0):
         return build_sky(accent, seed, clear_center, watch)
-    lw = max(2, fw // 4)
-    lh = max(2, fh // 4)
+    lw = max(2, fw // 2)
+    lh = max(2, fh // 2)
     clouds = _fbm_grid(lw, lh, seed, octaves=5, cells=3)
     detail = _fbm_grid(lw, lh, seed + 77, octaves=4, cells=5)
     low = pygame.Surface((lw, lh), 0, 32)
@@ -1651,7 +1655,7 @@ def build_sky_ext(accent: tuple[int, int, int] = S.NEBULA_A, seed: int = 1,
             col = P.mix(col, P.DUST, dust * (0.64 if watch else 0.62))
             low.set_at((x, y), col)
 
-    sky = pygame.transform.smoothscale(low, (fw, fh))
+    sky = pygame.transform.scale(low, (fw, fh))
 
     bayer = ((0, 8, 2, 10), (12, 4, 14, 6), (3, 11, 1, 9), (15, 7, 13, 5))
     tile = pygame.Surface((4, 4))
@@ -1683,7 +1687,7 @@ def build_sky_ext(accent: tuple[int, int, int] = S.NEBULA_A, seed: int = 1,
                             (x, y),
                             (min(255, int(v * 1.14)), min(255, int(v * 1.04)), min(255, int(v))),
                         )
-    sky.blit(pygame.transform.smoothscale(band_low, (fw, fh)), (0, 0),
+    sky.blit(pygame.transform.scale(band_low, (fw, fh)), (0, 0),
              special_flags=pygame.BLEND_RGB_ADD)
 
     rng = random.Random(seed + 991)
@@ -1778,6 +1782,23 @@ PLANET_RING_SQUASH = 0.28
 PLANET_RING_TILT_DEG = 5.0
 PLANET_RING_MARGIN = 4
 
+_BAYER4 = (
+    (0, 8, 2, 10),
+    (12, 4, 14, 6),
+    (3, 11, 1, 9),
+    (15, 7, 13, 5),
+)
+
+
+def _bayer(x: int, y: int) -> float:
+    """Ordered 4x4 dither threshold in [0, 1)."""
+    return (_BAYER4[int(y) & 3][int(x) & 3] + 0.5) / 16.0
+
+
+def _quantize(v: float, steps: int) -> float:
+    v = max(0.0, min(0.9999, v))
+    return int(v * steps) / max(1, steps - 1)
+
 # Relative radial position in R units for the nested narrow ring bands.
 _PLANET_RING_BANDS = (
     (0.06, 0.08, P.STEEL[3], 80),
@@ -1861,9 +1882,12 @@ def _ring_pixel(dx: float, dy: float, layout: dict):
     col = P.mix(P.STEEL[1], color, min(1.0, light + 0.10))
     if t > 0.86:
         col = P.mix(col, P.AMBER[5], 0.16)
-    a = int(max(0, min(255, alpha * best_w * edge)))
-    if a <= 0:
+    a_raw = alpha * best_w * edge
+    # Quantised alpha steps give rings a crisp banded pixel-art edge instead
+    # of a continuous soft gradient (which read as blur at 640x360).
+    if a_raw < 38:
         return None
+    a = 92 if a_raw < 108 else (150 if a_raw < 190 else 228)
     return col, a
 
 
@@ -1906,23 +1930,30 @@ def _draw_planet_rings(surf: pygame.Surface, layout: dict, front_over_body: bool
 
 @lru_cache(maxsize=8)
 def planet_sprite(radius: int = 34) -> pygame.Surface:
-    """A banded gas giant with atmosphere, night lights and wide tilted rings."""
+    """A banded gas giant with stepped pixel shading, night lights and rings."""
     layout = _planet_layout(radius)
     dim = layout["dim"]
     cx = cy = layout["cx"]
     surf = _new(dim, dim)
     lx, ly, lz = -0.55, -0.62, 0.56  # upper-left key light
 
-    # Soft atmosphere halo behind the body.
-    for step in range(7, 0, -1):
-        alpha = 8 + (7 - step) * 5
+    # Crisp pixel atmosphere: four hard stepped rings instead of a continuous
+    # semi-transparent gradient.
+    for step, alpha in ((4, 8), (3, 14), (2, 22), (1, 34)):
         pygame.draw.circle(surf, (*P.CYAN[3], alpha), (cx, cy), radius + step)
-    pygame.draw.circle(surf, (*P.CYAN[2], 26), (cx, cy), radius + 1)
     _draw_planet_rings(surf, layout)
 
-    # Body: latitude bands, terminator and a warm lit limb.
+    # Body: quantised latitude bands + ordered dither between tone steps.
     bx0 = cx - radius
     by0 = cy - radius
+    band_palette = (
+        P.mix((18, 34, 78), (54, 40, 104), 0.0),
+        P.mix((22, 44, 92), (74, 48, 122), 0.35),
+        P.mix((30, 58, 108), (94, 58, 138), 0.65),
+        P.mix((42, 74, 128), (118, 72, 158), 1.0),
+    )
+    shade_steps = (0.14, 0.24, 0.36, 0.50, 0.66, 0.82, 0.98, 1.12)
+    warm = (255, 236, 204)
     for y in range(radius * 2 + 1):
         for x in range(radius * 2 + 1):
             dx = (x - radius) / radius
@@ -1933,20 +1964,22 @@ def planet_sprite(radius: int = 34) -> pygame.Surface:
             nz = math.sqrt(max(0.0, 1.0 - d2))
             lam = max(0.0, dx * lx + dy * ly + nz * lz)
             band = 0.5 + 0.5 * math.sin(dy * 9.5 + 0.8 + math.sin(dy * 3.2) * 0.4)
-            base = P.mix((34, 64, 118), (92, 54, 132), band * 0.65)
-            shade = 0.16 + 1.08 * (lam ** 0.85)
-            col = (
-                min(255, int(base[0] * shade)),
-                min(255, int(base[1] * shade)),
-                min(255, int(base[2] * shade)),
-            )
-            if lam > 0.52:
-                col = P.mix(col, (255, 238, 209), (lam - 0.52) * 1.08)
+            band_i = int(max(0.0, min(0.999, band + (_bayer(x, y) - 0.5) * 0.45)) * 4)
+            base = band_palette[min(3, band_i)]
+            dither = (_bayer(x + 1, y) - 0.5) * (1.0 / len(shade_steps))
+            step_i = int(max(0.0, min(0.999, lam + dither)) * len(shade_steps))
+            shade = shade_steps[step_i]
+            col = (min(255, int(base[0] * shade)),
+                   min(255, int(base[1] * shade)),
+                   min(255, int(base[2] * shade)))
+            # Hard two-step warm terminator and crisp white-hot limb.
+            if lam > 0.62:
+                col = P.mix(col, warm, 0.16)
             if lam > 0.86:
-                col = P.mix(col, (255, 252, 240), (lam - 0.86) * 2.1)
+                col = P.mix(col, (255, 250, 236), 0.28)
             surf.set_at((bx0 + x, by0 + y), col)
 
-    # Storms and cloud belts.
+    # Storm ovals as flat pixel clusters (no alpha washes).
     rng = random.Random(radius * 31 + 7)
     for _ in range(7):
         a = rng.uniform(0, math.tau)
@@ -1954,8 +1987,11 @@ def planet_sprite(radius: int = 34) -> pygame.Surface:
         sx = int(cx + math.cos(a) * dd)
         sy = int(cy + math.sin(a) * dd * 0.7)
         rr = rng.randint(2, max(3, radius // 11))
-        shade = P.mix((26, 44, 82), (128, 72, 140), rng.random() * 0.5)
-        pygame.draw.ellipse(surf, (*shade, 150), (sx - rr, sy - rr // 2, rr * 2, rr))
+        shade = P.mix((22, 40, 78), (112, 64, 132), 0.35 + rng.random() * 0.35)
+        for oy in range(-rr // 2, rr // 2 + 1):
+            span = int(rr * math.sqrt(max(0.0, 1.0 - (oy / max(1.0, rr / 2.0)) ** 2)))
+            if span > 0:
+                surf.fill(shade, (sx - span, sy + oy, span * 2, 1))
 
     # Night-side city lights: tiny warm pixels, only on the dark hemisphere.
     for _ in range(max(18, radius * 2)):
@@ -1976,17 +2012,17 @@ def planet_sprite(radius: int = 34) -> pygame.Surface:
     # Near side of the ring crosses in front of the lower limb.
     _draw_planet_rings(surf, layout, front_over_body=True)
 
-    # Rim light on the lit limb.
+    # Crisp stepped rim light on the lit limb.
     body_rect = (bx0, by0, radius * 2, radius * 2)
-    pygame.draw.arc(surf, (*P.CYAN[4], 180), body_rect, 1.45, 3.55, 1)
-    pygame.draw.arc(surf, (*P.AMBER[5], 120), body_rect, 3.45, 4.15, 1)
+    pygame.draw.arc(surf, P.CYAN[4], body_rect, 1.45, 3.55, 1)
+    pygame.draw.arc(surf, P.AMBER[4], body_rect, 3.45, 4.15, 1)
 
     # A small moon catches the same key light, clear of the ring plane.
     mx = cx + int(radius * 2.05)
     my = cy - int(radius * 2.05)
     mr = max(2, radius // 12)
     if 0 <= mx < dim and 0 <= my < dim:
-        pygame.draw.circle(surf, (*P.STEEL[2], 60), (mx, my), mr + 1)
+        pygame.draw.circle(surf, P.STEEL[1], (mx, my), mr + 1)
         pygame.draw.circle(surf, P.STEEL[4], (mx, my), mr)
         pygame.draw.circle(surf, P.STEEL[6], (mx - 1, my - 1), max(1, radius // 26))
     return surf
@@ -1994,10 +2030,11 @@ def planet_sprite(radius: int = 34) -> pygame.Surface:
 
 @lru_cache(maxsize=2)
 def build_hero_planet(radius: int = 46) -> pygame.Surface:
-    """Large, dramatic gas giant for the title screen.
+    """Large pixel-sculpted gas giant for the title screen.
 
-    Deep night side, soft atmosphere, swirling cloud decks and a wide tilted
-    ring system that clears the surface with the shared ring geometry.
+    Stepped cloud decks, ordered dither and a crisp beacon-lit rim replace the
+    old continuous gradient so the title planet matches the pixel-art HUD and
+    ship instead of looking softly airbrushed.
     """
     layout = _planet_layout(radius)
     dim = layout["dim"]
@@ -2006,19 +2043,26 @@ def build_hero_planet(radius: int = 46) -> pygame.Surface:
     lx, ly, lz = -0.52, -0.64, 0.57
     rng = random.Random(radius * 131 + 17)
 
-    # Atmospheric halo: many faint layers, densest at the limb.
-    for step in range(28, 0, -1):
-        f = 1.0 - step / 28.0
-        a = int(2 + 30 * f ** 2.1)
-        if a <= 0:
-            continue
-        col = P.mix(P.CYAN[2], P.CYAN[3], f)
-        pygame.draw.circle(surf, (*col, a), (cx, cy), radius + step)
+    # Hard stepped atmosphere rings (crisp edges, no airbrushed blur).
+    for step, alpha in ((7, 5), (5, 9), (4, 13), (3, 18), (2, 24), (1, 32)):
+        pygame.draw.circle(surf, (*P.CYAN[2], alpha), (cx, cy), radius + step)
+    pygame.draw.circle(surf, (*P.CYAN[4], 30), (cx, cy), radius + 1, 1)
     _draw_planet_rings(surf, layout)
 
-    # Body: latitude bands, swirls, terminator and a warm beacon-lit limb.
+    # Body: five deep cloud bands, eight stepped light tones, ordered dither.
     bx0 = cx - radius
     by0 = cy - radius
+    band_palette = (
+        (16, 30, 72),
+        (24, 42, 98),
+        (38, 52, 118),
+        (58, 54, 132),
+        (92, 62, 150),
+    )
+    shade_steps = (0.10, 0.17, 0.25, 0.34, 0.45, 0.57, 0.70, 0.84, 0.98, 1.10)
+    warm = (255, 112, 44)
+    cool_hi = (214, 232, 255)
+    hot = (255, 248, 228)
     for y in range(radius * 2 + 1):
         for x in range(radius * 2 + 1):
             dx = (x - radius) / radius
@@ -2029,34 +2073,43 @@ def build_hero_planet(radius: int = 46) -> pygame.Surface:
             nz = math.sqrt(max(0.0, 1.0 - d2))
             lam = max(0.0, dx * lx + dy * ly + nz * lz)
             band = 0.5 + 0.5 * math.sin(dy * 10.0 + 0.9 + math.sin(dy * 3.7) * 0.6)
-            base = P.mix((24, 44, 96), (88, 50, 128), band * 0.62)
             swirl = math.sin(dy * 15.0 + 2.6 * math.sin(dx * 2.8 + dy * 2.2) + 1.7 * math.cos(dy * 5.1))
-            if swirl > 0.34:
-                base = P.mix(base, (150, 186, 226), (swirl - 0.34) * 0.28)
-            grain = math.sin(dx * 27.0 + dy * 19.0) * math.sin(dy * 23.0 - dx * 13.0)
-            shade = 0.06 + 1.12 * (lam ** 0.82) + grain * 0.02
+            band_f = band + max(0.0, swirl - 0.34) * 0.55
+            band_i = int(max(0.0, min(0.999, band_f + (_bayer(x, y) - 0.5) * 0.35)) * len(band_palette))
+            base = band_palette[min(len(band_palette) - 1, band_i)]
+            dither = (_bayer(x + 2, y) - 0.5) * (1.0 / len(shade_steps))
+            # Slight pillow form: brighten the upper-left cloud crests.
+            step_i = int(max(0.0, min(0.999, lam + dither + (swirl > 0.5) * 0.04)) * len(shade_steps))
+            shade = shade_steps[step_i]
             col = (min(255, max(0, int(base[0] * shade))),
                    min(255, max(0, int(base[1] * shade))),
                    min(255, max(0, int(base[2] * shade))))
-            # Warm rim on the lower-left limb, where the beacon light lands.
+            # Discrete warm beacon rim on the lower-left limb, then cool key
+            # light and a crisp pale highlight at the hottest edge.
             rim = max(0.0, -dx * 0.55 + dy * 0.84)
-            if rim > 0.18:
-                col = P.mix(col, (255, 112, 44), (rim - 0.18) * 0.24 * (1.0 - lam))
-            if lam > 0.55:
-                col = P.mix(col, (255, 236, 205), (lam - 0.55) * 0.72)
-            if lam > 0.88:
-                col = P.mix(col, (255, 252, 240), (lam - 0.88) * 1.6)
+            if rim > 0.28 and d2 > 0.62:
+                col = P.mix(col, warm, 0.34 if rim > 0.48 else 0.18)
+            if lam > 0.62:
+                col = P.mix(col, cool_hi, 0.14)
+            if lam > 0.86:
+                col = P.mix(col, hot, 0.26)
             surf.set_at((bx0 + x, by0 + y), col)
 
-    # Storm ovals in the cloud deck.
-    for _ in range(9):
+    # Storm ovals as flat pixel clusters with a lit top edge.
+    for _ in range(11):
         a = rng.uniform(0, math.tau)
         dd = rng.uniform(0, radius * 0.7)
         sx = int(cx + math.cos(a) * dd)
         sy = int(cy + math.sin(a) * dd * 0.72)
         rr = rng.randint(2, max(3, radius // 10))
-        shade = P.mix((26, 44, 82), (132, 76, 148), rng.random() * 0.5)
-        pygame.draw.ellipse(surf, (*shade, 140), (sx - rr, sy - rr // 2, rr * 2, rr))
+        shade = P.mix((24, 40, 86), (128, 72, 146), 0.35 + rng.random() * 0.4)
+        hi = P.mix(shade, (186, 198, 246), 0.32)
+        for oy in range(-rr // 2, rr // 2 + 1):
+            span = int(rr * math.sqrt(max(0.0, 1.0 - (oy / max(1.0, rr / 2.0)) ** 2)))
+            if span > 0:
+                surf.fill(shade, (sx - span, sy + oy, span * 2, 1))
+                if oy == -rr // 2:
+                    surf.fill(hi, (sx - span, sy + oy, span * 2, 1))
 
     # Night-side city lights on the darkened hemisphere.
     for _ in range(max(26, radius * 3)):
@@ -2074,16 +2127,17 @@ def build_hero_planet(radius: int = 46) -> pygame.Surface:
             continue
         surf.set_at((sx, sy), rng.choice((P.AMBER[4], P.AMBER[5], P.CYAN[3])))
 
-    # Near side of the wide ring crosses in front of the planet's lower limb.
+    # Near side of the wide ring crosses in front of the lower limb.
     _draw_planet_rings(surf, layout, front_over_body=True)
 
-    # Lit limb and a thin warm beacon rim.
+    # Crisp stepped limb arcs.
     body_rect = (bx0, by0, radius * 2, radius * 2)
-    pygame.draw.arc(surf, (*P.CYAN[4], 130), body_rect, 1.42, 3.55, 2)
-    pygame.draw.arc(surf, (*P.CYAN[5], 60), (bx0 - 1, by0 - 1, radius * 2 + 2, radius * 2 + 2), 1.5, 3.4, 1)
-    pygame.draw.arc(surf, (*P.AMBER[4], 90), body_rect, 3.15, 4.35, 1)
+    pygame.draw.arc(surf, P.CYAN[4], body_rect, 1.42, 3.55, 2)
+    pygame.draw.arc(surf, P.CYAN[5], (bx0 - 1, by0 - 1, radius * 2 + 2, radius * 2 + 2), 1.5, 3.4, 1)
+    pygame.draw.arc(surf, P.AMBER[4], body_rect, 3.15, 4.35, 1)
 
     return surf
+
 
 def build_colony(width: int | None = None, cx: int | None = None,
                  extra_h: int = 0) -> pygame.Surface:

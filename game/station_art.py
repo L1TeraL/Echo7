@@ -92,8 +92,14 @@ def hud_panel(surf: pygame.Surface, rect, fill=S.VOID, alpha=224, border=S.CYAN_
 # Static map
 # ---------------------------------------------------------------------------
 
-def build_map(rooms: dict[str, pygame.Rect], doors: list[tuple[str, str, pygame.Rect]], day: int) -> pygame.Surface:
-    """Pre-render floors, walls and doors of the native 1068x640 deck."""
+def build_map(rooms: dict[str, pygame.Rect], doors: list[tuple[str, str, pygame.Rect]],
+              day: int, story_day: int | None = None) -> pygame.Surface:
+    """Pre-render floors, walls and doors of the native 1068x640 deck.
+
+    ``day`` selects the visual theme (1-3); ``story_day`` optionally adds
+    chapter 2 infection/forbidden-section decals without changing the theme
+    or the geometry used by chapter 1.
+    """
     width = max(r.right for r in rooms.values())
     height = max(r.bottom for r in rooms.values())
     surf = pygame.Surface((width, height))
@@ -117,7 +123,75 @@ def build_map(rooms: dict[str, pygame.Rect], doors: list[tuple[str, str, pygame.
     for _a, _b, rect in doors:
         _door(surf, rect)
 
+    if story_day is not None and story_day >= 4:
+        _story_decals(surf, rooms, int(story_day))
+
     return surf
+
+
+def _story_decals(surf: pygame.Surface, rooms: dict[str, pygame.Rect], story_day: int) -> None:
+    """Chapter 2 set dressing: organic infection (day 5) / sealed archive (6)."""
+    rng = random.Random(9100 + story_day * 17)
+    if story_day == 5:
+        # Slime tendrils, spore pods and hazard tags creep in from wall corners.
+        for room_id, rect in rooms.items():
+            inner = rect.inflate(-WALL * 2, -WALL * 2)
+            corners = ((inner.x + 8, inner.y + 8, 1, 1), (inner.right - 8, inner.y + 8, -1, 1),
+                       (inner.x + 8, inner.bottom - 8, 1, -1),
+                       (inner.right - 8, inner.bottom - 8, -1, -1))
+            for cx, cy, sx, sy in corners:
+                if rng.random() < 0.25:
+                    continue
+                length = rng.randint(24, 58)
+                px, py = cx, cy
+                pts = [(px, py)]
+                for step in range(4):
+                    px += sx * length // 4 + rng.randint(-5, 5)
+                    py += sy * rng.randint(2, 9)
+                    pts.append((px, py))
+                pygame.draw.lines(surf, S.INK, False, pts, 5)
+                pygame.draw.lines(surf, S.MAGENTA_DIM, False, pts, 3)
+                pygame.draw.lines(surf, S.AMBER_DIM, False, pts, 1)
+                # Pustules along the tendril.
+                for j in range(1, len(pts)):
+                    if rng.random() < 0.75:
+                        bx, by = pts[j]
+                        pr = rng.randint(2, 4)
+                        pygame.draw.circle(surf, S.INK, (bx + 2, by + 1), pr + 1)
+                        pygame.draw.circle(surf, S.MAGENTA if rng.random() < 0.5 else S.AMBER_DIM,
+                                           (bx, by), pr)
+                        surf.fill(S.WHITE, (bx - 1, by - 1, 1, 1))
+            # Floor hazard tape near a door / room edge.
+            if room_id in ("b", "c", "d"):
+                y = inner.bottom - 30
+                for x in range(inner.x + 20, inner.x + 150, 22):
+                    pygame.draw.line(surf, S.RED_DIM, (x, y), (x + 12, y - 7), 2)
+                    pygame.draw.line(surf, S.AMBER_DIM, (x, y - 7), (x + 12, y), 2)
+        return
+    if story_day == 6:
+        # Forbidden-section archive: numbered floor glyphs, founder seal rings.
+        sealed = rooms.get("b") or next(iter(rooms.values()))
+        inner = sealed.inflate(-WALL * 2, -WALL * 2)
+        cx, cy = inner.centerx, inner.centery
+        for r, col in ((92, S.AMBER_DIM), (72, S.CYAN_DARK), (50, S.STEEL_DARK)):
+            pygame.draw.ellipse(surf, col, (cx - r, cy - r * 2 // 3, r * 2, r * 4 // 3), 1)
+        for k in range(8):
+            a = math.tau * k / 8
+            x0, y0 = cx + math.cos(a) * 76, cy + math.sin(a) * 50
+            x1, y1 = cx + math.cos(a) * 90, cy + math.sin(a) * 59
+            pygame.draw.line(surf, S.AMBER_DIM, (int(x0), int(y0)), (int(x1), int(y1)), 2)
+            surf.fill(S.AMBER, (int(x1), int(y1), 2, 2))
+        core_room = rooms.get("d") or sealed
+        inner_d = core_room.inflate(-WALL * 2, -WALL * 2)
+        cx, cy = inner_d.centerx, inner_d.centery
+        for r in (80, 58, 36):
+            pygame.draw.ellipse(surf, S.CYAN_DARK if r != 58 else S.AMBER_DIM,
+                                (cx - r, cy - r * 2 // 3, r * 2, r * 4 // 3), 1)
+        pygame.draw.line(surf, S.AMBER_DIM, (cx - 70, cy), (cx + 70, cy), 1)
+        pygame.draw.line(surf, S.CYAN_DARK, (cx, cy - 46), (cx, cy + 46), 1)
+        for x in range(inner_d.x + 18, inner_d.x + 132, 26):
+            pygame.draw.rect(surf, S.AMBER_DIM, (x, inner_d.bottom - 34, 12, 8), 1)
+            surf.fill(S.INK, (x + 2, inner_d.bottom - 31, 8, 2))
 
 
 def _floor_detail(surf: pygame.Surface, inner: pygame.Rect, floor, accent,

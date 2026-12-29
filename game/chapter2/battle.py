@@ -382,6 +382,7 @@ class Chapter2BattleScene(Scene):
         self.fx.explosion(pos.x, pos.y, S.MAGENTA, 1.0, 0.3)
         self.fx.smoke(pos.x, pos.y, 2, S.STEEL_DARK, 16, 0.7)
         self.fx.debris(pos.x, pos.y, S.MAGENTA, 6, 95)
+        self.fx.splat(pos.x, pos.y, S.MAGENTA, count=5, speed=62.0, life=0.6)
         self.sfx("explode", 0.46)
         self.add_kill(int(getattr(e, "score", 20)), pos.x, pos.y, S.MAGENTA)
         self.add_sparks(int(getattr(e, "sparks", 2)))
@@ -791,11 +792,7 @@ class Chapter2BattleScene(Scene):
         update_gravity_pulls(self, dt, A.ARENA_BOUNDS)
         self.gravity_pulls[:] = [p for p in self.gravity_pulls if p.t < p.duration]
 
-        # Camera follows the player smoothly; the boss (if any) only affects
-        # zoom, never forces a separate spatial mode.
-        boss_pos = self.boss.pos if self.boss is not None else pygame.Vector2(A.ARENA_BOUNDS.center)
-        self.camera.update(dt, self.player.pos, self.player.vel, boss_pos,
-                           bounds=A.ARENA_BOUNDS, mode="fight")
+        self._update_camera(dt)
 
         if not self.player.alive:
             self.finish_reason = "hull"
@@ -862,6 +859,71 @@ class Chapter2BattleScene(Scene):
             return
         self._check_objective()
 
+    def _update_camera(self, dt: float) -> None:
+        """Frame the player and the active boss inside the HUD-safe area.
+
+        Ordinary watches use the shared player-following arena camera.  During
+        a boss duel the camera smoothly zooms and centres so both combatants
+        (including the boss body radius) stay clear of the top/bottom HUD;
+        if the two are too far apart it falls back to keeping the ship safe
+        and lets the off-screen pointer guide the player.
+        """
+        cam = self.camera
+        boss = self.boss
+        if boss is None or not getattr(boss, "alive", True):
+            boss_pos = self.last_boss.pos if self.last_boss is not None else pygame.Vector2(A.ARENA_BOUNDS.center)
+            cam.update(dt, self.player.pos, self.player.vel, boss_pos,
+                       bounds=A.ARENA_BOUNDS, mode="fight")
+            return
+        p = self.player.pos
+        b = boss.pos
+        p_r = A.PLAYER_SHIP_HALF
+        b_r = max(p_r, float(getattr(boss, "radius", 30.0)))
+        play_w = S.WIDTH - 2.0 * (A.HUD_SAFE_SIDE + 4.0)
+        play_h = S.HEIGHT - (A.HUD_SAFE_TOP + A.HUD_SAFE_BOTTOM + 10.0)
+        sep_x = abs(b.x - p.x) + p_r + b_r
+        sep_y = abs(b.y - p.y) + p_r + b_r
+        target_zoom = min(S.ARENA_ZOOM_BASE, play_w / max(1.0, sep_x),
+                          play_h / max(1.0, sep_y))
+        target_zoom = max(0.42, target_zoom)
+        a_zoom = 1.0 - math.exp(-S.ARENA_ZOOM_K * dt)
+        dz = (target_zoom - cam.zoom) * a_zoom
+        limit = 0.55 * dt
+        dz = max(-limit, min(limit, dz))
+        cam.zoom = max(0.42, min(S.ARENA_ZOOM_MAX, cam.zoom + dz))
+
+        z = cam.zoom
+        side_room = S.WIDTH / (2.0 * z) - A.HUD_SAFE_SIDE / z
+        top_room = S.HEIGHT / (2.0 * z) - A.HUD_SAFE_TOP / z
+        bot_room = S.HEIGHT / (2.0 * z) - A.HUD_SAFE_BOTTOM / z
+
+        def interval(e_pos, e_r, low_room, high_room):
+            # centre range that keeps this entity's radius inside both edges
+            lo = e_pos - low_room + e_r
+            hi = e_pos + high_room - e_r
+            return lo, hi
+
+        px_lo, px_hi = interval(p.x, p_r, side_room, side_room)
+        bx_lo, bx_hi = interval(b.x, b_r, side_room, side_room)
+        x_lo, x_hi = max(px_lo, bx_lo), min(px_hi, bx_hi)
+        py_lo, py_hi = interval(p.y, p_r, bot_room, top_room)
+        by_lo, by_hi = interval(b.y, b_r, bot_room, top_room)
+        y_lo, y_hi = max(py_lo, by_lo), min(py_hi, by_hi)
+        if x_lo <= x_hi:
+            target_x = (p.x + b.x) * 0.5 + self.player.vel.x * 0.08
+            target_x = max(x_lo, min(x_hi, target_x))
+        else:
+            target_x = max(px_lo, min(px_hi, p.x))
+        if y_lo <= y_hi:
+            target_y = (p.y + b.y) * 0.5 + self.player.vel.y * 0.06
+            target_y = max(y_lo, min(y_hi, target_y))
+        else:
+            target_y = max(py_lo, min(py_hi, p.y))
+        target = cam._clamp_point(pygame.Vector2(target_x, target_y), z, A.ARENA_BOUNDS)
+        a_center = 1.0 - math.exp(-S.ARENA_CENTER_K * dt)
+        cam.center += (target - cam.center) * a_center
+        cam._clamp_center()
+
     def _update_spawns(self, dt: float) -> None:
         if self.debug_no_spawn:
             return
@@ -923,6 +985,8 @@ class Chapter2BattleScene(Scene):
         self.fx.rings.append(Ring(x, y, max(5, int(round(radius * 0.55))), 0.22, S.WHITE, 1))
         self.fx.spark(x, y, S.WHITE, 6, 150, 0.22, 1)
         self.fx.spark(x, y, S.CYAN, 10, 110, 0.36, 2)
+        self.fx.electric_arc(x - 22, y - 12, x + 20, y + 12, S.CYAN, life=0.12, width=2)
+        self.fx.electric_arc(x + 18, y - 16, x - 16, y + 16, S.WHITE, life=0.10, width=1)
         self.fx.flash = max(self.fx.flash, 0.07)
         self.sfx("plasma_explode", 0.5)
 
@@ -1220,9 +1284,7 @@ class Chapter2BattleScene(Scene):
         draw_beam(self, layer)
         self.fx.draw(layer)
 
-    def _render_view(self) -> None:
-        AA.draw_arena_background(self.view, self.camera, self.arena_time, self.arena_bg_seed)
-        self._populate_world()
+    def _view_rect_shaken(self) -> pygame.Rect:
         rect = self.camera.view_rect()
         sx, sy = self.fx.shake.offset
         if sx or sy:
@@ -1230,10 +1292,28 @@ class Chapter2BattleScene(Scene):
             moved.left = max(0, min(A.ARENA_W - rect.width, moved.left))
             moved.top = max(0, min(A.ARENA_H - rect.height, moved.top))
             rect = moved
-        crop = self.world_layer.subsurface(rect)
+        return rect
+
+    def _render_view(self) -> None:
+        AA.draw_arena_background(self.view, self.camera, self.arena_time, self.arena_bg_seed)
+        self._populate_world()
+        crop = self.world_layer.subsurface(self._view_rect_shaken())
         self._scaled.fill((0, 0, 0, 0))
         pygame.transform.scale(crop, (S.WIDTH, S.HEIGHT), self._scaled)
         self.view.blit(self._scaled, (0, 0))
+
+    # -- frame-aware presentation (world post-process, clean HUD overlay) --
+    def draw_frame(self, frame: pygame.Surface, origin: tuple[int, int]) -> None:
+        fw, fh = frame.get_size()
+        ox, oy = origin
+        AA.draw_arena_background_ext(frame, self.camera, self.arena_time,
+                                     self.arena_bg_seed, fw, fh, ox, oy)
+        self._populate_world()
+        crop = self.world_layer.subsurface(self._view_rect_shaken())
+        self._scaled.fill((0, 0, 0, 0))
+        pygame.transform.scale(crop, (S.WIDTH, S.HEIGHT), self._scaled)
+        frame.blit(self._scaled, (ox, oy))
+        self.fx.draw_flash(frame)
 
     def _draw_hud(self, surf: pygame.Surface) -> None:
         # Left plate: hull, shield, mode.
@@ -1407,9 +1487,7 @@ class Chapter2BattleScene(Scene):
             font.draw(surf, "ESC — ПРОДОЛЖИТЬ", S.WIDTH // 2, 170, S.CYAN, 1, "center")
             font.draw(surf, "Q — В МЕНЮ", S.WIDTH // 2, 186, S.HUD_MUTED, 1, "center")
 
-    def draw(self, surf: pygame.Surface) -> None:
-        self._render_view()
-        surf.blit(self.view, (0, 0))
+    def _draw_ui_layer(self, surf: pygame.Surface) -> None:
         surf.blit(self.top_shade, (0, 0))
         surf.blit(self.bottom_shade, (0, S.HEIGHT - 26))
         self._draw_hud(surf)
@@ -1425,6 +1503,14 @@ class Chapter2BattleScene(Scene):
         if self.escort is not None and self.escort.alive and not self.escort.arrived:
             AA.draw_offscreen_pointer(surf, self.camera, self.escort.pos, S.CYAN, self.arena_time)
         self._draw_overlays(surf)
+
+    def draw_overlay(self, surf: pygame.Surface) -> None:
+        self._draw_ui_layer(surf)
+
+    def draw(self, surf: pygame.Surface) -> None:
+        self._render_view()
+        surf.blit(self.view, (0, 0))
+        self._draw_ui_layer(surf)
         self.fx.draw_flash(surf)
 
 

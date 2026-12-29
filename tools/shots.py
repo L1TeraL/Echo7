@@ -41,8 +41,17 @@ def save(app, out, name, scale=3):
     fx = getattr(app.scene, "fx", None)
     if fx is not None:
         fx.chroma = 0.0
-    app.scene.draw(app.canvas)
-    app._postprocess()
+    # Use the real presentation pipeline: world post-process first, then the
+    # clean HUD overlay (same order as the running game).
+    app._sync_view_rect()
+    ctx = (*app.frame_size, *app.frame_origin)
+    app._frame_ctx = None
+    if not app._render_frame(ctx):
+        app.scene.draw(app.canvas)
+        app._draw_app_overlays(app.canvas)
+        app._postprocess(app.canvas)
+    app._canvas_ctx = ctx
+    app._canvas_scene = app.scene
     big = pygame.transform.scale(app.canvas, (S.WIDTH * scale, S.HEIGHT * scale))
     pygame.image.save(big, path)
     print("saved", path)

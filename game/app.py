@@ -201,6 +201,7 @@ class App:
         self._grade_cache: dict = {}
         self._vignette_cache: dict = {}
         self._grain_cache: dict = {}
+        self._bloom_buffers: dict = {}
         self._sync_view_rect()
         # Explicit 32-bit depth without SRCALPHA: on macOS a plain Surface can
         # pick up an alpha channel whose value stays 0, which turns every blit
@@ -294,7 +295,7 @@ class App:
             # Prefer a crisp whole-number pixel grid, but only while it does
             # not waste most of a non-16:9 screen (e.g. 4:3 or 16:10).
             whole = float(int(scale))
-            if whole >= 1.0 and whole / scale >= 0.85:
+            if whole >= 1.0 and whole / scale >= 0.80:
                 scale = whole
         view_w = max(1, round(S.WIDTH * scale))
         view_h = max(1, round(S.HEIGHT * scale))
@@ -523,6 +524,10 @@ class App:
             return False
         fw, fh, ox, oy = ctx
         draw_frame(self.frame, (ox, oy))
+        # Tone/bloom/grain/vignette belong to the world layer only.  The HUD
+        # is composited afterwards so pixel fonts and bar edges stay razor
+        # sharp instead of receiving an additive glow halo or film grain.
+        self._postprocess(self.frame)
         self.canvas.blit(self.frame, (0, 0), (ox, oy, S.WIDTH, S.HEIGHT))
         draw_overlay(self.canvas)
         self._draw_app_overlays(self.canvas)
@@ -562,14 +567,16 @@ class App:
             from . import frame as frame_mod
 
             frame_mod.cover_fill(frame, self.canvas)
+            # Legacy scenes draw their world and HUD onto one canvas; the
+            # fallback still gets the post-process, while all shipped scenes
+            # use the frame/overlay split above.
+            self._postprocess(frame)
         self._frame_ctx = None
 
         if self.fade > 0:
             overlay = pygame.Surface((fw, fh), pygame.SRCALPHA)
             overlay.fill((0, 0, 0, int(255 * self.fade)))
             frame.blit(overlay, (0, 0))
-
-        self._postprocess(frame)
 
         scaled = pygame.transform.scale(frame, (w, h))
         self.window.blit(scaled, (0, 0))
@@ -619,9 +626,9 @@ class App:
         target = self.canvas if target is None else target
         fx = getattr(self.scene, "fx", None)
         amount = float(getattr(fx, "chroma", 0.0)) if fx is not None else 0.0
-        if amount <= 0.02:
+        if amount <= 0.075:
             return
-        dx = 2 if amount > 0.14 else 1
+        dx = 2 if amount > 0.20 else 1
         red = target.copy()
         red.fill((255, 0, 0), special_flags=pygame.BLEND_RGB_MULT)
         green = target.copy()
@@ -666,42 +673,75 @@ class App:
             special_flags=pygame.BLEND_RGB_ADD,
         )
 
-    def _apply_bloom(self, target: pygame.Surface | None = None) -> None:
-        """Threshold bloom: only pixels brighter than the cutoff glow.
+    @staticmethod
+    def _down_up(src: pygame.Surface, small: pygame.Surface,
+                 dst: pygame.Surface) -> None:
+        """Smooth downsample/upsample into pre-allocated bloom buffers."""
+        try:
+            pygame.transform.smoothscale(src, small.get_size(), small)
+            pygame.transform.smoothscale(small, dst.get_size(), dst)
+        except TypeError:  # older pygame without dest-surface overload
+            small = pygame.transform.smoothscale(src, small.get_size())
+            dst.blit(pygame.transform.smoothscale(small, dst.get_size()), (0, 0))
 
-        The old version blurred the whole frame, which lifted the blacks and
-        flattened the contrast.  Subtracting a threshold first keeps deep space
-        black while muzzle flashes, engines, stars and HUD accents still bloom.
-        Two radii give a tight core plus a soft halo.
+    def _bloom_buffer_set(self, size: tuple[int, int]):
+        tw, th = size
+        key = (int(tw), int(th))
+        buf = self._bloom_buffers.get(key)
+        if buf is None:
+            # Bounded to a handful of frame sizes (window resizes / tests).
+            if len(self._bloom_buffers) > 8:
+                self._bloom_buffers.clear()
+            buf = {
+                "bright": pygame.Surface((tw, th)),
+                "small_near": pygame.Surface((max(1, tw // 4), max(1, th // 4))),
+                "near": pygame.Surface((tw, th)),
+                "small_far": pygame.Surface((max(1, tw // 12), max(1, th // 12))),
+                "far": pygame.Surface((tw, th)),
+            }
+            self._bloom_buffers[key] = buf
+        return buf
+
+    def _apply_bloom(self, target: pygame.Surface | None = None) -> None:
+        """Tight threshold bloom added over the world layer only.
+
+        Only genuinely hot pixels (energy bolts, engines, explosions, stars)
+        pass a high threshold; the blurred source is then added at a modest
+        gain so it forms a tight halo instead of washing out sprite edges.
+        All scratch surfaces are reused, so there is no per-frame allocation.
         """
         target = self.canvas if target is None else target
         tw, th = target.get_size()
         strength = int(getattr(self.scene, "bloom", 58))
-        strength = max(0, min(110, strength))
+        strength = max(0, min(96, strength))
         if strength <= 0:
             return
-        threshold = 118
-        bright = target.copy()
+        threshold = 152
+        buf = self._bloom_buffer_set((tw, th))
+        bright = buf["bright"]
+        bright.blit(target, (0, 0))
         bright.fill((threshold, threshold, threshold), special_flags=pygame.BLEND_RGB_SUB)
-        small = pygame.transform.smoothscale(
-            bright, (max(1, tw // 3), max(1, th // 3))
-        )
-        near = pygame.transform.smoothscale(small, (tw, th))
-        tiny = pygame.transform.smoothscale(
-            bright, (max(1, tw // 12), max(1, th // 12))
-        )
-        far = pygame.transform.smoothscale(tiny, (tw, th))
-        near.fill((int(strength * 0.95),) * 3, special_flags=pygame.BLEND_RGB_MULT)
-        far.fill((int(strength * 0.75),) * 3, special_flags=pygame.BLEND_RGB_MULT)
-        target.blit(near, (0, 0), special_flags=pygame.BLEND_ADD)
-        target.blit(far, (0, 0), special_flags=pygame.BLEND_ADD)
+        self._down_up(bright, buf["small_near"], buf["near"])
+        self._down_up(bright, buf["small_far"], buf["far"])
+        # Subtle gains: a compact core and a very faint wide halo.
+        near_gain = max(1, int(strength * 0.52))
+        far_gain = max(1, int(strength * 0.30))
+        buf["near"].fill((near_gain, near_gain, near_gain), special_flags=pygame.BLEND_RGB_MULT)
+        buf["far"].fill((far_gain, far_gain, far_gain), special_flags=pygame.BLEND_RGB_MULT)
+        target.blit(buf["near"], (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+        target.blit(buf["far"], (0, 0), special_flags=pygame.BLEND_RGB_ADD)
 
     def capture(self, path: str, scale: int = 3) -> None:
-        """Render the current scene to a PNG (used by the screenshot tool)."""
+        """Render the current scene to a PNG (clean HUD, world post-process)."""
+        self._sync_view_rect()
+        ctx = (*self.frame_size, *self.frame_origin)
         self._frame_ctx = None
-        self.scene.draw(self.canvas)
-        self._canvas_ctx = None
-        self._postprocess()
+        if not self._render_frame(ctx):
+            self.scene.draw(self.canvas)
+            self._draw_app_overlays(self.canvas)
+            self._postprocess(self.canvas)
+        self._canvas_ctx = ctx
+        self._canvas_scene = self.scene
         big = pygame.transform.scale(self.canvas, (S.WIDTH * scale, S.HEIGHT * scale))
         pygame.image.save(big, path)
 

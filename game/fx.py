@@ -173,6 +173,41 @@ class ShatterCrack:
                          self.size)
 
 
+class ElectricArc:
+    """Short jagged lightning arc between two points (very short lifetime)."""
+
+    __slots__ = ("points", "color", "life", "max_life", "width")
+
+    def __init__(self, x1, y1, x2, y2, color, life=0.12, width=1, seed=0):
+        rng = random.Random(int(seed) ^ 0x5A17)
+        dx, dy = x2 - x1, y2 - y1
+        length = max(1.0, math.hypot(dx, dy))
+        nx, ny = -dy / length, dx / length
+        pts = [(float(x1), float(y1))]
+        for i in range(1, 6):
+            u = i / 6.0
+            off = rng.uniform(-1.0, 1.0) * min(7.0, 1.5 + length * 0.08)
+            pts.append((x1 + dx * u + nx * off, y1 + dy * u + ny * off))
+        pts.append((float(x2), float(y2)))
+        self.points = tuple((int(round(px)), int(round(py))) for px, py in pts)
+        self.color = color
+        self.life = self.max_life = float(life)
+        self.width = max(1, int(width))
+
+    def update(self, dt: float) -> bool:
+        self.life -= dt
+        return self.life > 0.0
+
+    def draw(self, surf: pygame.Surface) -> None:
+        if self.life <= 0:
+            return
+        # Two-pass arc: dark ink backing + bright core.
+        pygame.draw.lines(surf, P.VOID[1], False, self.points, self.width + 2)
+        pygame.draw.lines(surf, self.color, False, self.points, self.width)
+        if self.width >= 2:
+            pygame.draw.lines(surf, (255, 255, 255), False, self.points, 1)
+
+
 class ScreenShake:
     def __init__(self):
         self.trauma = 0.0
@@ -305,6 +340,8 @@ class Fx:
         self.floaters: list[Floater] = []
         self.chunks: list[ShatterChunk] = []
         self.cracks: list[ShatterCrack] = []
+        self.arcs: list[ElectricArc] = []
+        self._arc_seed = 0
         self.shake = ScreenShake()
         self.flash = 0.0
         self.flash_color = (255, 255, 255)
@@ -319,6 +356,29 @@ class Fx:
             self.particles.append(
                 Particle(x, y, math.cos(a) * sp, math.sin(a) * sp, random.uniform(life * 0.5, life), color, size, drag=2.2)
             )
+
+    def splat(self, x, y, color=S.MAGENTA, count=6, speed=58.0, life=0.65, dark=None):
+        """Organic droplets: gravity-bound two-pixel blobs with a dark core."""
+        dark = dark or P.VIOLET[1]
+        for _ in range(max(1, int(count))):
+            a = random.uniform(0.0, math.tau)
+            sp = random.uniform(speed * 0.35, speed)
+            col = color if random.random() < 0.65 else dark
+            self.particles.append(
+                Particle(x, y, math.cos(a) * sp, math.sin(a) * sp,
+                         random.uniform(life * 0.55, life), col, 2,
+                         drag=2.0, gravity=110.0)
+            )
+        self.particles.append(
+            Particle(x, y, 0.0, -4.0, life * 0.7, dark, 3, drag=3.0)
+        )
+
+    def electric_arc(self, x1, y1, x2, y2, color=S.CYAN, life=0.12, width=1):
+        """Add a bounded jagged arc; older arcs are dropped at the cap."""
+        if len(self.arcs) >= 48:
+            del self.arcs[: len(self.arcs) - 32]
+        self._arc_seed += 1
+        self.arcs.append(ElectricArc(x1, y1, x2, y2, color, life, width, self._arc_seed))
 
     def explosion(self, x, y, color=S.AMBER, power=1.0, shake=0.35):
         count = int(16 * power) + 6
@@ -480,6 +540,7 @@ class Fx:
         self.floaters = [f for f in self.floaters if f.update(dt)]
         self.chunks = [c for c in self.chunks if c.update(dt)]
         self.cracks = [c for c in self.cracks if c.update(dt)]
+        self.arcs = [a for a in self.arcs if a.update(dt)]
         if len(self.chunks) > 112:
             del self.chunks[: len(self.chunks) - 112]
         self.shake.update(dt)
@@ -496,6 +557,8 @@ class Fx:
             p.draw(surf)
         for c in self.cracks:
             c.draw(surf)
+        for a in self.arcs:
+            a.draw(surf)
         for r in self.rings:
             r.draw(surf)
         for f in self.floaters:

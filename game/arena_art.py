@@ -13,6 +13,7 @@ from functools import lru_cache
 import pygame
 
 from . import arena as A
+from . import art
 from . import palette as P
 from . import settings as S
 
@@ -54,57 +55,89 @@ def _soft_blob(radius: int, color, strength: float) -> pygame.Surface:
     return surf
 
 
+_BAYER4 = ((0, 8, 2, 10), (12, 4, 14, 6), (3, 11, 1, 9), (15, 7, 13, 5))
+
+
+def _bayer(x: int, y: int) -> float:
+    return (_BAYER4[int(y) & 3][int(x) & 3] + 0.5) / 16.0
+
+
 @lru_cache(maxsize=32)
 def _nebula_surface(seed: int) -> pygame.Surface:
-    rng = random.Random(int(seed) * 7919 + 31)
-    surf = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
-    # A few very dark indigo/teal clouds; they add depth without lighting up
-    # the playfield or competing with hostile projectiles.
-    for i in range(5):
-        cx = rng.uniform(40, S.WIDTH - 40)
-        cy = rng.uniform(50, S.HEIGHT - 40)
-        rx = rng.uniform(90, 190)
-        ry = rng.uniform(45, 100)
-        if i % 3 == 0:
-            col = _mix(P.TEAL[0], P.VOID[2], 0.55)
-            strength = 0.20
-        elif i % 3 == 1:
-            col = _mix(P.VIOLET[1], P.VOID[2], 0.45)
-            strength = 0.18
-        else:
-            col = _mix(P.STEEL[1], P.VOID[2], 0.4)
-            strength = 0.16
-        blob = _soft_blob(max(rx, ry), col, strength)
-        if blob.get_width() != int(rx * 2) or blob.get_height() != int(ry * 2):
-            blob = pygame.transform.scale(blob, (max(2, int(rx * 2)), max(2, int(ry * 2))))
-        layer = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
-        layer.blit(blob, (int(cx - rx), int(cy - ry)), special_flags=pygame.BLEND_RGB_ADD)
-        surf.blit(layer, (0, 0))
-    # One or two tiny distant galaxies / clusters (10-25 px).
+    """Pixel-sculpted deep-space nebula (160x90 nearest-upscaled to canvas).
+
+    Quantised palette bands + ordered dither replace soft radial smudges, so
+    the arena feels deeper without looking blurred or raising overall
+    luminance above the dark-space budget.
+    """
+    lw, lh = 160, 90
+    clouds = art._fbm_grid(lw, lh, int(seed) * 7919 + 31, octaves=4, cells=2)
+    detail = art._fbm_grid(lw, lh, int(seed) * 7919 + 77, octaves=3, cells=4)
+    low = pygame.Surface((lw, lh))
+    deep_top = P.mix(P.VOID[0], P.VOID[1], 0.35)
+    blue = P.mix(P.VOID[2], P.WATCH_BLUE, 0.34) if hasattr(P, "WATCH_BLUE") else P.VIOLET[1]
+    violet = P.mix(P.VOID[2], P.VIOLET[2], 0.30)
+    teal = P.mix(P.VOID[1], P.TEAL[2], 0.24)
+    for y in range(lh):
+        ty = y / (lh - 1)
+        deep = P.mix(deep_top, P.VOID[0], ty ** 1.15)
+        for x in range(lw):
+            tx = x / (lw - 1)
+            a = clouds[y][x]
+            b = detail[y][x]
+            # Diagonal galactic stream with two depth layers.
+            band = 1.0 - min(1.0, abs(ty - 0.40 - 0.20 * (tx - 0.5)) * 2.2)
+            mask = art._smoothstep((a - 0.42) / 0.42) * (0.25 + 0.75 * band)
+            if mask <= 0.02:
+                low.set_at((x, y), deep)
+                continue
+            hue = art._smoothstep((b - 0.46) / 0.08)
+            tone = art._smoothstep((mask - 0.25) / 0.55)
+            # Five discrete tone bands with ordered dither at the borders.
+            q = int(max(0.0, min(0.999, tone + (_bayer(x, y) - 0.5) * 0.22)) * 5) / 5.0
+            c0 = P.mix(blue, violet, hue)
+            if b > 0.62 and ty > 0.45:
+                c0 = P.mix(c0, teal, 0.45)
+            col = P.mix(deep, c0, q * 0.72)
+            # Dark dust lanes carve crisp depth, like torn cloud edges.
+            dust = art._smoothstep((b - 0.56) / 0.22) * band
+            if dust > 0.42:
+                col = P.mix(col, P.VOID[0], 0.62)
+            low.set_at((x, y), col)
+    surf = pygame.transform.scale(low, (S.WIDTH, S.HEIGHT))
+    # A sparse native-resolution grain of cool dust pixels adds texture
+    # without brightening the field.
+    rng = random.Random(int(seed) * 4177 + 9)
+    for _ in range(46):
+        x = rng.randrange(S.WIDTH)
+        y = rng.randrange(S.HEIGHT)
+        col = rng.choice((P.STEEL[1], P.BLUE[1] if hasattr(P, "BLUE") else P.VIOLET[1], P.TEAL[1]))
+        surf.set_at((x, y), col)
+    # One tiny distant galaxy / cluster per arena (pixel polygons, not blur).
     for _ in range(rng.randint(1, 2)):
         gx = rng.uniform(70, S.WIDTH - 70)
         gy = rng.uniform(54, S.HEIGHT - 64)
-        rx = rng.uniform(6, 12)
-        ry = rng.uniform(2.5, 5.5)
+        rx = rng.uniform(5, 10)
+        ry = rng.uniform(2.0, 4.0)
         angle = rng.uniform(0, math.tau)
-        base = _mix(P.STEEL[2], P.VIOLET[2], 0.45)
-        core = _mix(P.STEEL[4], P.STEEL[5], 0.4)
         ca, sa = math.cos(angle), math.sin(angle)
-        for layer, scale_r, col, alpha in (
-            (base, 1.0, base, 80),
-            (core, 0.45, core, 110),
-        ):
-            ov = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
+        base = _mix(P.STEEL[2], P.VIOLET[2], 0.45)
+        core = _mix(P.STEEL[4], P.STEEL[5], 0.35)
+        for rr, col in ((1.0, base), (0.45, core)):
             pts = []
-            for i in range(24):
-                a = math.tau * i / 24
-                ex = math.cos(a) * rx * scale_r
-                ey = math.sin(a) * ry * scale_r
-                px = gx + ex * ca - ey * sa
-                py = gy + ex * sa + ey * ca
-                pts.append((int(px), int(py)))
-            pygame.draw.polygon(ov, (*col, alpha), pts)
-            surf.blit(ov, (0, 0))
+            for i in range(16):
+                a = math.tau * i / 16
+                ex = math.cos(a) * rx * rr
+                ey = math.sin(a) * ry * rr
+                pts.append((int(gx + ex * ca - ey * sa), int(gy + ex * sa + ey * ca)))
+            pygame.draw.polygon(surf, col, pts)
+    # A dim crescent moon near an edge: a readable far-depth anchor.
+    mx = rng.choice((90, 150, S.WIDTH - 150, S.WIDTH - 90))
+    my = rng.choice((86, 126, 212, 252))
+    mr = rng.randint(9, 15)
+    pygame.draw.circle(surf, P.mix(P.VOID[1], P.STEEL[1], 0.35), (mx, my), mr)
+    pygame.draw.circle(surf, P.mix(P.VOID[0], P.STEEL[2], 0.30), (mx, my), mr, 1)
+    pygame.draw.arc(surf, P.mix(P.STEEL[3], P.VIOLET[2], 0.35), (mx - mr, my - mr, mr * 2, mr * 2), 1.8, 3.6, 1)
     return surf
 
 
@@ -126,7 +159,9 @@ def build_arena_backdrop(seed: int = 0) -> pygame.Surface:
         pygame.draw.line(surf, col, (0, y), (S.WIDTH, y))
     # Faint colour washes and distant objects.
     neb = _nebula_surface(seed)
-    surf.blit(neb, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+    # The nebula layer already carries its own deep vertical gradient; blit
+    # it opaque so the arena stays in the dark-space luminance budget.
+    surf.blit(neb, (0, 0))
     # Sparse dark dust grain (very low contrast, avoids a flat gradient).
     for _ in range(70):
         x = rng.randrange(S.WIDTH)

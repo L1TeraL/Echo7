@@ -440,10 +440,12 @@ class Support(BiomechEnemy):
     def draw(self, surf: pygame.Surface) -> None:
         A2.draw_support(surf, self.pos, self.t, self.flash, self.radius, self.pulse)
         if self.shield_t < 0.4:
-            A2.draw_telegraph_zone(surf, (int(self.pos.x - self.shield_range),
-                                          int(self.pos.y - self.shield_range),
-                                          int(self.shield_range * 2), int(self.shield_range * 2)),
-                                   self.t, S.CYAN, 1.0 - self.shield_t / 0.4)
+            # Charging pulse: a thin dashed radius ring instead of a large
+            # filled square, which would dominate the whole playfield.
+            rr = int(self.shield_range)
+            A2.draw_telegraph_ring(surf, self.pos, rr, S.CYAN, self.t * 1.5, 1)
+            A2.draw_telegraph_ring(surf, self.pos, max(18, rr - 10), S.CYAN_DIM, self.t * 1.2, 1)
+            pygame.draw.circle(surf, S.CYAN, (int(self.pos.x), int(self.pos.y)), 18 + int(self.pulse * 8), 1)
         if self.support_shield > 0:
             A2.draw_shell(surf, self.pos, self.radius + 5, self.t,
                           self.support_shield / max(1.0, self.support_shield_max))

@@ -841,7 +841,10 @@ class DayShiftScene(Scene):
         self.keys: dict = {}
         self.view = pygame.Surface((VIEW_W, VIEW_H), 0, 32)
         self.fx_surface = pygame.Surface((WORLD_W, WORLD_H), pygame.SRCALPHA)
-        self.map = station_art.build_map(self.rooms, self.doors, self.theme)
+        self.map = station_art.build_map(
+            self.rooms, self.doors, self.theme,
+            story_day=self.day if self.day >= 4 else None,
+        )
         self.scanlines = art.build_scanlines(S.WIDTH, S.HEIGHT, 2)
         self.scanlines.set_alpha(34)
         self.vignette = art.build_vignette()

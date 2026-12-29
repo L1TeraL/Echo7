@@ -95,9 +95,18 @@ def chamfer_panel(surf: pygame.Surface, rect, fill=S.VOID, alpha=214, border=S.C
     pygame.draw.polygon(box, (*fill, alpha), local)
     surf.blit(box, r.topleft)
     pygame.draw.lines(surf, border, True, pts, 2)
-    # Inner top highlight: a single cool pixel line reads as a lit bevel.
+    # Inner bevel: a cool top highlight and an ink bottom edge make the plate
+    # read as a machined console panel rather than a flat translucent box.
     pygame.draw.line(surf, S.CYAN_DARK, (r.x + cut + 2, r.y + 1),
                      (r.right - cut - 2, r.y + 1), 1)
+    pygame.draw.line(surf, S.INK, (r.x + cut + 2, r.bottom - 2),
+                     (r.right - cut - 2, r.bottom - 2), 1)
+    # Tiny corner fasteners on larger plates.
+    if r.width >= 60 and r.height >= 22:
+        for bx, by in ((r.x + 4, r.y + 4), (r.right - 5, r.y + 4),
+                       (r.x + 4, r.bottom - 5), (r.right - 5, r.bottom - 5)):
+            if r.collidepoint(bx, by):
+                surf.fill(S.STEEL_DARK, (bx, by, 1, 1))
     if accent is not None:
         pygame.draw.line(surf, accent, (r.x + cut + 2, r.y), (r.right - cut - 2, r.y), 1)
         for cx, cy, dx, dy in (
@@ -125,16 +134,23 @@ def segmented_bar(surf, x, y, w, h, ratio, color, segments=10, back=S.CYAN_DARK)
     gap = 1
     seg_w = max(1, (w - gap * (segments - 1)) / segments)
     lit = ratio * segments
+    # Dark inset track behind the cells for stronger contrast on bright scenes.
+    pygame.draw.rect(surf, S.INK, (int(x) - 2, int(y) - 2, int(w) + 4, h + 4))
     for i in range(segments):
         sx = x + i * (seg_w + gap)
         pygame.draw.rect(surf, S.INK, (int(sx) - 1, int(y) - 1, int(seg_w) + 2, h + 2))
         pygame.draw.rect(surf, back, (int(sx), y, int(seg_w), h))
+        fill = None
         if i < lit:
-            pygame.draw.rect(surf, color, (int(sx), y, int(seg_w), h))
+            fill = seg_w
         elif i < lit + 1:
-            part = int(seg_w * (lit - i))
-            if part > 0:
-                pygame.draw.rect(surf, color, (int(sx), y, part, h))
+            fill = seg_w * (lit - i)
+        if fill and fill > 0:
+            fw = max(1, int(fill))
+            pygame.draw.rect(surf, color, (int(sx), y, fw, h))
+            # Crisp top highlight pixel reads as a lit LED segment.
+            hi = tuple(min(255, int(c + (255 - c) * 0.45)) for c in color)
+            pygame.draw.line(surf, hi, (int(sx), y), (int(sx) + fw - 1, y), 1)
 
 
 def letterbox(surf: pygame.Surface, top: int, bottom: int) -> None:
