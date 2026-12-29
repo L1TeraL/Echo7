@@ -16,6 +16,7 @@ from . import echo_choice
 from . import font
 from . import frame as F
 from . import progression
+from . import preferences as prefs
 from . import settings as S
 from . import story
 from .entities import (
@@ -331,6 +332,195 @@ class Scene:
 # Title
 # ---------------------------------------------------------------------------
 
+class SettingsPanel:
+    """Shared pixel-grid settings modal for the title and any paused scene.
+
+    Rows are navigable with keyboard or mouse; changes apply and persist
+    immediately. No campaign progression is touched.
+    """
+
+    GRAPHICS = (
+        ("bloom", "БЛУМ"),
+        ("chroma", "ХРОМ. АБЕРРАЦИЯ"),
+        ("grain", "ЗЕРНО ПЛЁНКИ"),
+        ("scanlines", "СКАН-ЛИНИИ"),
+        ("reduced_fx", "СНИЗИТЬ СПЕЦЭФФЕКТЫ"),
+    )
+    AUDIO = (
+        ("sound", "ЗВУК"),
+        ("music", "МУЗЫКА"),
+        ("ambience", "АТМОСФЕРА"),
+        ("sfx", "ЭФФЕКТЫ"),
+        ("voice", "ГОЛОС / СВЯЗЬ"),
+        ("ambience_intensity", "ФОН НОЧНЫХ ВАХТ"),
+    )
+    MODE_LABELS = {"soft": "МЯГКИЙ", "normal": "ОБЫЧНЫЙ", "minimal": "ПОЧТИ ТИШИНА"}
+    DETAILS = {
+        "bloom": "МЯГКОЕ СВЕЧЕНИЕ ЯРКИХ ДЕТАЛЕЙ",
+        "chroma": "ЦВЕТНОЙ СДВИГ ПРИ СИЛЬНОМ УДАРЕ",
+        "grain": "ТЕКСТУРА ПЛЁНКИ НА ФОНЕ",
+        "scanlines": "ГОРИЗОНТАЛЬНЫЕ ЛИНИИ ЭКРАНА",
+        "reduced_fx": "БЕЗ ТРЯСКИ, ОБЩИХ ВСПЫШЕК И ЦВЕТНОГО СДВИГА",
+        "sound": "ВКЛЮЧИТЬ ИЛИ ОТКЛЮЧИТЬ ВЕСЬ ЗВУК",
+        "music": "ГРОМКОСТЬ МУЗЫКАЛЬНОЙ ТЕМЫ",
+        "ambience": "ГРОМКОСТЬ НЕПРЕРЫВНОЙ АТМОСФЕРЫ",
+        "sfx": "ГРОМКОСТЬ ЭФФЕКТОВ И ПРЕДУПРЕЖДЕНИЙ",
+        "voice": "ГРОМКОСТЬ РАДИО И РЕПЛИК",
+        "ambience_intensity": "ТОЛЬКО ФОН КАБИНЫ И АРЕНЫ; СИГНАЛЫ НЕ МЕНЯЮТСЯ",
+    }
+    BOX = pygame.Rect(73, 37, 494, 286)
+    PAUSE_BUTTON = pygame.Rect(230, 268, 180, 22)
+    BACK = pygame.Rect(440, 290, 104, 20)
+
+    def __init__(self, app):
+        self.app = app
+        self.tab = 0
+        self.index = 0
+
+    @property
+    def items(self):
+        return self.GRAPHICS if self.tab == 0 else self.AUDIO
+
+    @staticmethod
+    def tab_rect(index):
+        return pygame.Rect(94 + index * 226, 65, 224, 22)
+
+    @staticmethod
+    def row_rect(index):
+        return pygame.Rect(94, 103 + index * 25, 452, 21)
+
+    @classmethod
+    def slider_rect(cls, index):
+        y = cls.row_rect(index).y + 8
+        return pygame.Rect(337, y, 150, 5)
+
+    def _value(self, key: str):
+        data = prefs.capture(self.app)
+        return not data["muted"] if key == "sound" else data[key]
+
+    def _change_tab(self, tab: int) -> None:
+        if self.tab != tab:
+            self.tab = tab
+            self.index = 0
+            self.app.audio.play("ui")
+
+    def adjust(self, key: str, step: int = 1, exact: float | None = None) -> None:
+        data = prefs.capture(self.app)
+        save_key = "muted" if key == "sound" else key
+        old = data[save_key]
+        if save_key in prefs.BOOLEAN_KEYS:
+            data[save_key] = not old
+        elif save_key in prefs.AUDIO_KEYS:
+            value = exact if exact is not None else old + 0.1 * step
+            data[save_key] = round(max(0.0, min(1.0, value)), 2)
+        elif save_key == "ambience_intensity":
+            modes = prefs.AMBIENCE_INTENSITIES
+            data[save_key] = modes[(modes.index(old) + step) % len(modes)]
+        if data[save_key] != old:
+            prefs.apply(self.app, data)
+            persist = getattr(self.app, "save_preferences", None)
+            if callable(persist):
+                persist()
+            self.app.audio.play("ui_toggle")
+
+    def handle_event(self, event) -> bool:
+        """Consume modal input. Return True only when the modal must close."""
+        if event.type == pygame.KEYDOWN:
+            key = event.key
+            if key in (pygame.K_ESCAPE, pygame.K_BACKSPACE, pygame.K_o):
+                self.app.audio.play("ui_back")
+                return True
+            if key == pygame.K_TAB:
+                self._change_tab(1 - self.tab)
+            elif key in (pygame.K_UP, pygame.K_w, pygame.K_DOWN, pygame.K_s):
+                step = -1 if key in (pygame.K_UP, pygame.K_w) else 1
+                self.index = (self.index + step) % len(self.items)
+                self.app.audio.play("ui")
+            elif key in (pygame.K_LEFT, pygame.K_a, pygame.K_RIGHT, pygame.K_d,
+                         pygame.K_e, pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+                step = -1 if key in (pygame.K_LEFT, pygame.K_a) else 1
+                self.adjust(self.items[self.index][0], step)
+            elif key == pygame.K_m:
+                self.adjust("sound")
+            return False
+        if event.type not in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN):
+            return False
+        pos = self.app.window_to_canvas(event.pos)
+        click = event.type == pygame.MOUSEBUTTONDOWN and event.button == 1
+        if click and self.BACK.collidepoint(pos):
+            self.app.audio.play("ui_back")
+            return True
+        if click:
+            for i in range(2):
+                if self.tab_rect(i).collidepoint(pos):
+                    self._change_tab(i)
+                    return False
+        for i, (key, _label) in enumerate(self.items):
+            if self.row_rect(i).collidepoint(pos):
+                self.index = i
+                if click:
+                    if key in prefs.AUDIO_KEYS:
+                        track = self.slider_rect(i)
+                        if track.inflate(12, 14).collidepoint(pos):
+                            value = (pos[0] - track.x) / track.width
+                            self.adjust(key, exact=value)
+                    else:
+                        self.adjust(key)
+                return False
+        return False
+
+    def draw(self, surf: pygame.Surface, shade: bool = True) -> None:
+        if shade:
+            wash = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
+            wash.fill((*S.VOID, 180))
+            surf.blit(wash, (0, 0))
+        box = self.BOX
+        chamfer_panel(surf, box, S.DEEP, 248, S.CYAN_DIM, 4, S.AMBER)
+        font.draw(surf, "НАСТРОЙКИ", box.centerx, 47, S.AMBER, 2, "center", shadow=S.INK)
+        for i, label in enumerate(("ИЗОБРАЖЕНИЕ", "ЗВУК")):
+            rect = self.tab_rect(i)
+            selected = i == self.tab
+            pygame.draw.rect(surf, S.CYAN_DARK if selected else S.VOID, rect)
+            pygame.draw.rect(surf, S.CYAN if selected else S.STEEL_DARK, rect, 1)
+            font.draw(surf, label, rect.centerx, rect.y + 8, S.WHITE if selected else S.HUD_MUTED,
+                      1, "center")
+        for i, (key, label) in enumerate(self.items):
+            row = self.row_rect(i)
+            y = row.y + 7
+            selected = i == self.index
+            if selected:
+                pygame.draw.rect(surf, S.CYAN_DARK, row)
+                font.draw(surf, "▸", row.x + 6, y, S.AMBER, 1)
+            font.draw(surf, label, row.x + 20, y, S.WHITE if selected else S.HUD_MUTED, 1)
+            value = self._value(key)
+            if key in prefs.AUDIO_KEYS:
+                track = self.slider_rect(i)
+                pygame.draw.rect(surf, S.STEEL_DARK, track)
+                filled = int(track.width * value)
+                if filled:
+                    pygame.draw.rect(surf, S.CYAN, (track.x, track.y, filled, track.height))
+                pygame.draw.rect(surf, S.WHITE, (track.x + filled - 2, track.y - 2, 4, 9))
+                font.draw(surf, f"{int(round(value * 100))}%", row.right - 10, y,
+                          S.WHITE, 1, "right")
+            elif key == "ambience_intensity":
+                font.draw(surf, self.MODE_LABELS[value], row.right - 10, y, S.CYAN, 1, "right")
+            else:
+                font.draw(surf, "ВКЛ" if value else "ВЫКЛ", row.right - 10, y,
+                          S.HUD_GREEN if value else S.HUD_MUTED, 1, "right")
+        font.draw(surf, self.DETAILS[self.items[self.index][0]], box.centerx, 263,
+                  S.HUD_MUTED, 1, "center")
+        pygame.draw.line(surf, S.CYAN_DARK, (94, 280), (546, 280), 1)
+        font.draw(surf, "TAB ВКЛАДКИ  ↑↓ ВЫБОР  ←→/ENTER ИЗМЕНИТЬ", 94, 296, S.STEEL, 1)
+        chamfer_panel(surf, self.BACK, S.VOID, 240, S.CYAN_DIM, 2, S.AMBER_DIM)
+        font.draw(surf, "ESC НАЗАД", self.BACK.centerx, self.BACK.y + 7, S.CYAN, 1, "center")
+
+    @classmethod
+    def draw_pause_button(cls, surf: pygame.Surface) -> None:
+        rect = cls.PAUSE_BUTTON
+        chamfer_panel(surf, rect, S.DEEP, 240, S.CYAN_DIM, 3, S.AMBER_DIM)
+        font.draw(surf, "O — НАСТРОЙКИ", rect.centerx, rect.y + 8, S.CYAN, 1, "center")
+
+
 class TitleScene(Scene):
     # Keep the story's bright shaft and large planet outside the title column.
     BEACON_X = 94
@@ -349,14 +539,7 @@ class TitleScene(Scene):
         self.punch = 12
         self.help_open = False
         self.settings_open = False
-        self.settings_index = 0
-        self.setting_items = (
-            ("bloom", "БЛУМ"),
-            ("chroma", "ХРОМ. АБЕРРАЦИЯ"),
-            ("grain", "ЗЕРНО ПЛЁНКИ"),
-            ("scanlines", "СКАН-ЛИНИИ"),
-            ("sound", "ЗВУК"),
-        )
+        self.settings_ui = SettingsPanel(app)
         self.selected = 0
         self.blink = 0.0
         self.confirm_new_game = False
@@ -373,23 +556,54 @@ class TitleScene(Scene):
         self.options = opts
         self.selected = min(self.selected, len(opts) - 1)
 
+    @property
+    def settings_index(self) -> int:
+        return self.settings_ui.index
+
+    @settings_index.setter
+    def settings_index(self, value: int) -> None:
+        self.settings_ui.index = int(value) % len(self.settings_ui.items)
+
+    @property
+    def setting_items(self):
+        return self.settings_ui.items
+
     def _setting_on(self, key: str) -> bool:
-        if key == "scanlines":
-            return bool(self.app.scanlines_on)
-        if key == "sound":
-            return not bool(getattr(self.app.audio, "muted", False))
-        return bool(self.app.quality.get(key, True))
+        return bool(self.settings_ui._value(key))
 
     def _toggle_setting(self, key: str) -> None:
-        if key == "scanlines":
-            self.app.scanlines_on = not self.app.scanlines_on
-        elif key == "sound":
-            muted = self.app.audio.toggle_mute()
-            self.app.toast = "ЗВУК ВЫКЛЮЧЕН" if muted else "ЗВУК ВКЛЮЧЁН"
-            self.app.toast_t = 1.4
-        else:
-            self.app.quality[key] = not bool(self.app.quality.get(key, True))
-        self.app.audio.play("ui_toggle")
+        self.settings_ui.adjust(key)
+
+    def _handle_mouse_menu(self, event) -> None:
+        """Mouse and keyboard navigate the same title menu and confirmations."""
+        pos = self.app.window_to_canvas(event.pos)
+        click = event.type == pygame.MOUSEBUTTONDOWN and event.button == 1
+        if self.confirm_new_game:
+            for i in range(2):
+                bx = 320 - 132 - 8 if i == 0 else 320 + 8
+                if pygame.Rect(bx, 184, 132, 20).collidepoint(pos):
+                    self.confirm_choice = i
+                    if click:
+                        self.confirm_new_game = False
+                        if i == 1:
+                            self.app.audio.play("ui_confirm")
+                            self.app.new_game()
+                        else:
+                            self.app.audio.play("ui_back")
+                    break
+            return
+        if self.help_open:
+            if click and pygame.Rect(220, S.HEIGHT - 56, 200, 30).collidepoint(pos):
+                self.help_open = False
+                self.app.audio.play("ui_back")
+            return
+        for i, _option in enumerate(self.options):
+            row = pygame.Rect(S.WIDTH // 2 - 106, 169 + i * 19, 212, 15)
+            if row.collidepoint(pos):
+                self.selected = i
+                if click:
+                    self.activate()
+                break
 
     def _new_meteor(self, initial: bool = False):
         """A small fast shooting star cutting a random diagonal."""
@@ -420,6 +634,13 @@ class TitleScene(Scene):
         self.rebuild_options()
 
     def handle_event(self, event) -> None:
+        if self.settings_open:
+            if self.settings_ui.handle_event(event):
+                self.settings_open = False
+            return
+        if event.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN):
+            self._handle_mouse_menu(event)
+            return
         if event.type != pygame.KEYDOWN:
             return
         if self.confirm_new_game:
@@ -443,19 +664,6 @@ class TitleScene(Scene):
             if event.key in (pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_SPACE, pygame.K_h):
                 self.help_open = False
                 self.app.audio.play("ui_back")
-            return
-        if self.settings_open:
-            if event.key in (pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_SPACE, pygame.K_BACKSPACE):
-                self.settings_open = False
-                self.app.audio.play("ui_back")
-            elif event.key in (pygame.K_UP, pygame.K_w):
-                self.settings_index = (self.settings_index - 1) % len(self.setting_items)
-                self.app.audio.play("ui")
-            elif event.key in (pygame.K_DOWN, pygame.K_s):
-                self.settings_index = (self.settings_index + 1) % len(self.setting_items)
-                self.app.audio.play("ui")
-            elif event.key in (pygame.K_LEFT, pygame.K_RIGHT, pygame.K_a, pygame.K_d, pygame.K_e):
-                self._toggle_setting(self.setting_items[self.settings_index][0])
             return
         if event.key in (pygame.K_UP, pygame.K_w):
             self.selected = (self.selected - 1) % len(self.options)
@@ -494,8 +702,8 @@ class TitleScene(Scene):
         elif choice == "УПРАВЛЕНИЕ":
             self.help_open = True
         elif choice == "НАСТРОЙКИ":
+            self.settings_ui = SettingsPanel(self.app)
             self.settings_open = True
-            self.settings_index = 0
         elif choice == "ВЫХОД":
             self.app.running = False
 
@@ -675,27 +883,7 @@ class TitleScene(Scene):
                   box.centerx, box.bottom - 18, S.CYAN_DIM, 1, "center")
 
     def draw_settings(self, surf: pygame.Surface, shade: bool = True) -> None:
-        if shade:
-            wash = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
-            wash.fill((*S.VOID, 150))
-            surf.blit(wash, (0, 0))
-        box = pygame.Rect(160, 96, 320, 158)
-        chamfer_panel(surf, box, S.DEEP, 236, S.CYAN_DIM, 4, S.AMBER)
-        font.draw(surf, "КАЧЕСТВО КАРТИНКИ", box.centerx, box.y + 12, S.AMBER, 1, "center", shadow=S.INK)
-        pygame.draw.line(surf, S.CYAN_DARK, (box.x + 16, box.y + 27), (box.right - 16, box.y + 27), 1)
-        for i, (key, label) in enumerate(self.setting_items):
-            y = box.y + 40 + i * 20
-            sel = i == self.settings_index
-            if sel:
-                pygame.draw.rect(surf, S.CYAN_DARK, (box.x + 16, y - 4, box.width - 32, 15))
-                font.draw(surf, "▸", box.x + 22, y, S.AMBER, 1)
-            font.draw(surf, label, box.x + 36, y, S.WHITE if sel else S.HUD_MUTED, 1,
-                      shadow=S.INK if sel else None)
-            on = self._setting_on(key)
-            col = S.GREEN if on else S.STEEL_DARK
-            font.draw(surf, "ВКЛ" if on else "ВЫКЛ", box.right - 26, y, col, 1, "right")
-        font.draw(surf, "↑↓ — ВЫБОР   ←→/ENTER — ПЕРЕКЛ.   ESC — НАЗАД",
-                  box.centerx, box.bottom - 18, S.STEEL_MID, 1, "center")
+        self.settings_ui.draw(surf, shade)
 
     def draw_help(self, surf: pygame.Surface, shade: bool = True) -> None:
         if shade:
@@ -1242,11 +1430,11 @@ class CutsceneScene(DialogueScene):
         pygame.transform.scale(layer, (w, h), scaled)
         frame.blit(scaled, (-off_x, -off_y))
         frame.blit(ext["scanlines"], (0, 0))
-        if self.fx.flash > 0:
+        if self.fx.flash > 0 and not self.fx.reduced_fx:
             alpha = int(90 * self.fx.flash)
             if alpha > 0:
                 frame_shade(frame, self.fx.flash_color, alpha)
-        if self.flash_t > 0:
+        if self.flash_t > 0 and not self.fx.reduced_fx:
             alpha = int(70 * (self.flash_t / 0.16))
             if alpha > 0:
                 frame_shade(frame, S.WHITE, alpha)
@@ -1300,7 +1488,7 @@ class CutsceneScene(DialogueScene):
             surf, self.line, self.revealed, self.t,
             index=self.index, total=len(self.lines), bottom_h=bot_h,
         )
-        if self.flash_t > 0:
+        if self.flash_t > 0 and not self.fx.reduced_fx:
             alpha = int(70 * (self.flash_t / 0.16))
             overlay = pygame.Surface((S.WIDTH, S.HEIGHT), pygame.SRCALPHA)
             overlay.fill((*S.WHITE, alpha))
@@ -2938,7 +3126,7 @@ class PlayScene(Scene):
             frame_shade(frame, S.VOID, 150)
         if self.paused:
             frame_shade(frame, S.VOID, 216)
-        if self.fx.flash > 0:
+        if self.fx.flash > 0 and not self.fx.reduced_fx:
             alpha = int(90 * self.fx.flash)
             if alpha > 0:
                 frame_shade(frame, self.fx.flash_color, alpha)

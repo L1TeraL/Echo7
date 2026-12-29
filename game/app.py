@@ -13,6 +13,7 @@ from . import art
 from . import campaign
 from . import cutscene_art
 from . import progression
+from . import preferences as prefs
 from . import save as save_mod
 from . import scenes
 from . import settings as S
@@ -236,6 +237,10 @@ class App:
         self.scanlines_on = False
         # Quality settings exposed from the title menu (P2).
         self.quality = {"bloom": True, "chroma": True, "grain": True}
+        self.preferences_path = prefs.path_for_save(self.save_path)
+        self.reduced_fx = False
+        self.pause_settings: scenes.SettingsPanel | None = None
+        prefs.apply(self, prefs.load(self.preferences_path))
         self._grain_big = None
         self._grain_t = 0
         self.scene = scenes.TitleScene(self)
@@ -447,6 +452,28 @@ class App:
                 pause(True)
             self.set_cursor_visible(True)
 
+    def _handle_pause_settings(self, event: pygame.event.Event) -> bool:
+        """Route modal input before gameplay's held-key/mouse processing."""
+        if not getattr(self.scene, "paused", False):
+            self.pause_settings = None
+            return False
+        if self.pause_settings is not None:
+            if self.pause_settings.handle_event(event):
+                self.pause_settings = None
+                self.held.clear()
+            return True
+        key_open = event.type == pygame.KEYDOWN and event.key == pygame.K_o
+        mouse_open = (event.type == pygame.MOUSEBUTTONDOWN and event.button == 1
+                      and scenes.SettingsPanel.PAUSE_BUTTON.collidepoint(
+                          self.window_to_canvas(event.pos)))
+        if not (key_open or mouse_open):
+            return False
+        self.held.clear()
+        self.pause_settings = scenes.SettingsPanel(self)
+        self.audio.play("ui")
+        self.set_cursor_visible(True)
+        return True
+
     def handle_event(self, event: pygame.event.Event) -> None:
         if event.type == pygame.QUIT:
             self.running = False
@@ -470,6 +497,8 @@ class App:
         if not self._input_focused:
             return
         event = normalize_key_event(event)
+        if self._handle_pause_settings(event):
+            return
         if event.type == pygame.KEYDOWN:
             self.held.add(event.key)
             if event.key == pygame.K_F11:
@@ -480,6 +509,7 @@ class App:
                 muted = self.audio.toggle_mute()
                 self.toast = "ЗВУК ВЫКЛЮЧЕН" if muted else "ЗВУК ВКЛЮЧЁН"
                 self.toast_t = 1.4
+                self.save_preferences()
                 return
             if event.key == pygame.K_F3:
                 self.fps_visible = not self.fps_visible
@@ -488,6 +518,7 @@ class App:
                 self.scanlines_on = not self.scanlines_on
                 self.toast = "СКАН-ЛИНИИ ВКЛ" if self.scanlines_on else "СКАН-ЛИНИИ ВЫКЛ"
                 self.toast_t = 1.2
+                self.save_preferences()
                 return
             if event.key == pygame.K_F2:
                 self.open_level_select()
@@ -513,7 +544,14 @@ class App:
         if callable(reset):
             reset()
 
+    def _sync_reduced_fx(self) -> None:
+        fx = getattr(self.scene, "fx", None)
+        set_reduced = getattr(fx, "set_reduced_fx", None)
+        if callable(set_reduced):
+            set_reduced(self.reduced_fx)
+
     def update(self, dt: float) -> None:
+        self._sync_reduced_fx()
         self._audio_tick(dt)
         if self.fade_dir > 0:
             self.fade = min(1.0, self.fade + dt * 5.0)
@@ -523,6 +561,7 @@ class App:
                 self.scene.on_exit()
                 self.set_cursor_visible(True)
                 self.scene = factory()
+                self._sync_reduced_fx()
                 self.scene.on_enter()
                 self._canvas_ctx = None
                 self.fade_dir = -1.0
@@ -538,6 +577,11 @@ class App:
                 del self.toast_t
 
     def _draw_app_overlays(self, surf: pygame.Surface) -> None:
+        if getattr(self.scene, "paused", False):
+            if self.pause_settings is not None:
+                self.pause_settings.draw(surf)
+            else:
+                scenes.SettingsPanel.draw_pause_button(surf)
         if self.fps_visible:
             from . import font
 
@@ -553,6 +597,7 @@ class App:
         Returns ``False`` for legacy scenes that only implement ``draw`` so
         the caller can fall back to scaling the 640x360 canvas.
         """
+        self._sync_reduced_fx()
         scene = self.scene
         draw_frame = getattr(scene, "draw_frame", None)
         draw_overlay = getattr(scene, "draw_overlay", None)
@@ -651,7 +696,7 @@ class App:
         settings = getattr(self, "quality", {})
         if settings.get("bloom", True):
             self._apply_bloom(target)
-        if settings.get("chroma", True):
+        if settings.get("chroma", True) and not self.reduced_fx:
             self._apply_chroma(target)
         if settings.get("grain", True):
             self._apply_grain(target)
@@ -782,6 +827,16 @@ class App:
         pygame.image.save(big, path)
 
     # ------------------------------------------------------------------
+    def save_preferences(self) -> bool:
+        """Persist only explicit settings changes, separately from progress."""
+        self._sync_reduced_fx()
+        self._canvas_ctx = None
+        ok = prefs.save(prefs.capture(self), self.preferences_path)
+        if not ok:
+            self.toast = "ОШИБКА СОХРАНЕНИЯ НАСТРОЕК"
+            self.toast_t = 4.0
+        return ok
+
     def _save(self) -> None:
         if self.test_run:
             return
@@ -816,6 +871,7 @@ class App:
     def go(self, factory, fade: bool = True) -> None:
         # Leaving any scene clears per-scene voice/preview/duck/pause state
         # without touching the music bed itself (the next scene decides it).
+        self.pause_settings = None
         self._audio_scene_change()
         if fade:
             self._pending = factory
@@ -824,6 +880,7 @@ class App:
             self.scene.on_exit()
             self.set_cursor_visible(True)
             self.scene = factory()
+            self._sync_reduced_fx()
             self.scene.on_enter()
             self._canvas_ctx = None
             self.fade = 0.0

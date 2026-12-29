@@ -211,9 +211,20 @@ class ElectricArc:
 class ScreenShake:
     def __init__(self):
         self.trauma = 0.0
-        self.offset = (0, 0)
+        self._offset = (0, 0)
+        self.reduced_fx = False
         self._t = 0.0
         self.kick = [0.0, 0.0]
+
+    @property
+    def offset(self):
+        # Shake is render-only. Keep its decay and directional state intact
+        # while exposing a stable camera in the reduced-effects mode.
+        return (0, 0) if self.reduced_fx else self._offset
+
+    @offset.setter
+    def offset(self, value):
+        self._offset = value
 
     def add(self, amount: float, direction: float | None = None) -> None:
         """Add trauma; ``direction`` adds a short shove along that angle."""
@@ -347,6 +358,11 @@ class Fx:
         self.flash_color = (255, 255, 255)
         self.chroma = 0.0
         self.impact_frame = 0.0
+        self.reduced_fx = False
+
+    def set_reduced_fx(self, enabled: bool) -> None:
+        self.reduced_fx = bool(enabled)
+        self.shake.reduced_fx = self.reduced_fx
 
     # -- emitters ------------------------------------------------------
     def spark(self, x, y, color, count=6, speed=70.0, life=0.45, size=1, spread=math.tau, direction=0.0):
@@ -565,7 +581,7 @@ class Fx:
             f.draw(surf)
 
     def draw_flash(self, surf: pygame.Surface) -> None:
-        if self.flash <= 0:
+        if self.reduced_fx or self.flash <= 0:
             return
         alpha = int(90 * self.flash)
         if alpha <= 0:
